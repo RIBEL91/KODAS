@@ -105,6 +105,8 @@ def clean_upload_copy(path: str, folder: str) -> str:
     names = upload_names(path)
     if not names:
         raise ValueError(f"수신자 엑셀의 첫 열에 명단이 없습니다: {os.path.basename(path)}")
+    import pii_guard
+    pii_guard.check_upload(names)          # 주민번호·전화번호가 섞여 있으면 멈춘다(PrivacyStop)
     os.makedirs(folder, exist_ok=True)
     out = os.path.join(folder, "upload_recipients.xlsx")
     wb = Workbook()

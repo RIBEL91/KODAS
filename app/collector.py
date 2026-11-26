@@ -1077,17 +1077,8 @@ def _close_new_windows(driver, keep: set, viewer: str, ctx) -> None:
 
 
 def _save_viewer_probe(driver, viewer: str) -> None:
-    try:
-        import paths
-        driver.switch_to.window(viewer)
-        parts = []
-        for name in _contexts(driver):
-            parts.append(f"<!-- {name} -->\n" + (driver.page_source or "")[:400000])
-        driver.switch_to.default_content()
-        with open(os.path.join(paths.sub_dir("logs"), "attach_probe.html"), "w", encoding="utf-8") as f:
-            f.write("\n".join(parts))
-    except Exception:
-        pass
+    """(예전) 첨부 뷰어 화면을 진단용으로 logs에 남겼다. 개인정보가 파일로 남으므로 이제는 남기지 않는다."""
+    return None
 
 
 def unzip_here(path: str) -> list[str]:

@@ -17,6 +17,8 @@ from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
 import complex_info
 import doc_template as dtpl
+import explain_list
+import pii_guard
 import homnet
 import homnet_draft
 import paths
@@ -410,6 +412,9 @@ class App:
         self.option_pick: dict[str, list] = {}           # 서식별로 체크한 선택안 (이번 실행 동안)
         self.option_uploads: dict[str, str] = {}         # 선택안별 수신자 엑셀 (저장하지 않음)
         self.option_counts: dict[str, int | None] = {}
+        self.explain_src = ""                             # 마지막으로 나눈 소명대상 엑셀 (저장하지 않음)
+        self.explain_people: list | None = None           # 그 엑셀의 세대들 (내부결재 표 세대수)
+        self.explain_fill: dict[str, tuple] = {}          # 안내문 → (세대들, 단지약칭) — 메모리에만 둔다
         self.option_vars: dict[str, tk.BooleanVar] = {}
         self.none_checked: dict[str, bool] = {}          # 서식별 '없음표시'(예: 소명대상 없음) 체크 (이번 실행 동안)
         self.area = "임대"                              # 시작 화면에서 고른 분야
@@ -467,6 +472,11 @@ class App:
         self._build_tab_design()        # 환경 설정: 디자인(색·글씨체) 고르기
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.after(100, self._drain)
+        try:                                    # 개인정보 원칙: 지난번에 남은 명단·진단 파일을 지운다
+            for p in pii_guard.purge(paths.data_dir()):
+                self._log_file(f"개인정보 정리: {p}")
+        except Exception:
+            pass
         self._load_templates()
         # 처음 쓰는 사람은 계정·기본정보부터, 이미 입력했으면 바로 공문 작성으로
         if self.cfg.get("담당자") and self.cfg.get("단지명"):
@@ -1144,7 +1154,7 @@ class App:
         try:
             path = os.path.join(paths.sub_dir("logs"), f"app_{dt.date.today():%Y%m%d}.log")
             with open(path, "a", encoding="utf-8") as f:
-                f.write(f"[{dt.datetime.now():%H:%M:%S}] {msg}\n")
+                f.write(f"[{dt.datetime.now():%H:%M:%S}] {pii_guard.mask(msg)}\n")   # 이름·연락처 등은 가려 적는다
         except OSError:
             pass
 
@@ -1699,9 +1709,20 @@ class App:
     def _build_option_rows(self, parent, row: int, t: dtpl.Template) -> int:
         """체크박스(2안·3안 …)와 안마다 수신자 엑셀 고르기."""
         self._help("함께 작성할 소명 안내문: 체크한 순서대로 2안, 3안 …이 되고, "
-                   "안마다 [📎 고르기]로 고른 엑셀 명단이 그 안의 수신자가 됩니다.")
-        ttk.Label(parent, text="함께 작성할 소명 안내문", font=FONT_B).grid(
-            row=row, column=0, columnspan=6, sticky="w", padx=8, pady=(6, 2))
+                   "안마다 [📎 고르기]로 고른 엑셀 명단이 그 안의 수신자가 됩니다.\n"
+                   "[📎 소명대상 엑셀 올리기]: 홈넷 소명대상 엑셀(주택·소득·총자산·자동차 '소명대상' 칸이 1인 세대)을 "
+                   "한 번 올리면 주택소유 안내문·소득·자산 안내문에 수신자를 나눠 넣습니다. "
+                   "주택과 소득·자산을 함께 초과한 세대는 두 안내문에 1건씩 들어갑니다.")
+        head = ttk.Frame(parent)
+        head.grid(row=row, column=0, columnspan=6, sticky="we", padx=8, pady=(6, 2))
+        ttk.Label(head, text="함께 작성할 소명 안내문", font=FONT_B).pack(side="left")
+        if any(explain_list.kind_of(n) for n in t.options):
+            # 글자 옆 빈자리: 소명대상 엑셀 하나로 안내문마다 수신자를 나눠 넣는다
+            ttk.Button(head, text="📎 소명대상 엑셀 올리기 (안내문별 수신자 자동)", style="Accent.TButton",
+                       command=self._pick_explain_list).pack(side="left", padx=(12, 0))
+            if self.explain_src:
+                tk.Label(head, text=f"✅ {os.path.basename(self.explain_src)}", foreground="#1a7f37",
+                         font=FONT_B).pack(side="left", padx=6)
         row += 1
         picked = [d.file_name for d in self._picked_options(t)]
         none = self._none(t)
@@ -1744,6 +1765,89 @@ class App:
             row += 1
         return row
 
+    def _pick_explain_list(self):
+        """소명대상 엑셀(주택·소득·총자산·자동차 '소명대상' 칸) → 안내문마다 수신자 엑셀을 만들어 넣는다.
+        엑셀에 열려 있는 소명대상 파일이 있으면 그것(저장 안 한 값까지)을 먼저 권한다."""
+        t = self.current
+        if self._none(t):
+            messagebox.showinfo("소명대상 없음", "'소명대상 없음'을 풀어야 소명 안내문을 함께 작성합니다.",
+                                parent=self.root)
+            return
+        path = ""
+        opened = [p for p in explain_list.open_workbooks() if explain_list.is_explain_list(p)]
+        if opened and messagebox.askyesno(
+                "소명대상 엑셀", f"지금 엑셀에 열려 있는\n  {os.path.basename(opened[0])}\n"
+                "을(를) 쓸까요? (저장하지 않은 값까지 그대로 읽습니다)\n\n[아니요]를 누르면 파일을 직접 고릅니다.",
+                parent=self.root):
+            path = opened[0]
+        if not path:
+            path = filedialog.askopenfilename(
+                title="소명대상 엑셀 고르기 (주택·소득·총자산·자동차 소명대상 칸)", parent=self.root,
+                initialdir=os.path.dirname(self.explain_src or self.upload_path) or os.path.expanduser("~\\Desktop"),
+                filetypes=[("엑셀", "*.xlsx *.xlsm *.xls *.csv"), ("모든 파일", "*.*")])
+        if not path:
+            return
+        try:
+            people, live = explain_list.load(path)
+        except Exception as ex:
+            messagebox.showerror("소명대상 엑셀", f"엑셀을 읽지 못했습니다.\n{ex}", parent=self.root)
+            return
+        plan = explain_list.assign(t.options, [d.file_name for d in self._picked_options(t)],
+                                   set(self.option_docs), people)
+        prefix = self._complex_values().get("단지약칭", "")
+        try:                                    # 개인정보 원칙: 올릴 명단에 주민번호·전화번호가 있으면 멈춘다
+            pii_guard.check_upload([p.receiver(prefix) for p in people])
+        except pii_guard.PrivacyStop as ex:
+            messagebox.showerror("개인정보 보호 — 작업 중지", str(ex), parent=self.root)
+            return
+        lines = []
+        for name, who in plan["fill"].items():
+            self._drop_explain_file(name)
+            if not who:
+                self.option_uploads.pop(name, None)
+                self.option_counts.pop(name, None)
+                continue
+            self.explain_fill[name] = (who, prefix)       # 명단은 메모리에만, 파일은 올리기 직전에 임시로
+            self.option_uploads[name] = self._explain_file(name)
+            self.option_counts[name] = len(who)
+            lines.append(f"{name.split('_', 1)[-1]}: {len(who)}세대 ({explain_list.nums(who)})")
+        self.option_pick[t.file_name] = plan["pick"]
+        self.explain_src = path
+        self.explain_people = people                 # 내부결재 표의 소명대상·소명제외 세대수
+        none =[p for p in people if not p.flags]
+        self.log(f"소명대상 엑셀{'(열린 엑셀 화면 값)' if live else ''}: {path} — {len(people)}세대")
+        for s in lines:
+            self.log("  · " + s)
+        if none:
+            self.log(f"  · 소명대상 칸이 모두 0인 세대: {explain_list.nums(none)} (넣지 않음)")
+        self._build_inputs(keep=True)
+        self._refresh()
+        messagebox.showinfo("소명대상 엑셀", "안내문마다 수신자를 넣었습니다.\n\n" + "\n".join(lines)
+                            + ("\n\n주택과 소득·자산을 함께 초과한 세대는 두 안내문에 1건씩 들어갑니다." if lines
+                               else "소명대상(1)인 세대가 없습니다."), parent=self.root)
+
+    def _explain_file(self, name: str) -> str:
+        """그 안내문의 수신자 엑셀을 임시 폴더에 (다시) 만든다. 홈넷에 올린 뒤 바로 지운다."""
+        who, prefix = self.explain_fill[name]
+        safe = re.sub(r'[\\/:*?"<>|]', "_", name)
+        return explain_list.write_upload(who, os.path.join(pii_guard.temp_dir(), f"{safe}.xlsx"), prefix)
+
+    def _drop_explain_file(self, name: str):
+        if name in self.explain_fill:
+            pii_guard.remove(self.option_uploads.get(name, ""))
+            self.explain_fill.pop(name, None)
+
+    def _explain_files_ready(self):
+        """올리기 직전: 지워진 소명 수신자 엑셀을 메모리의 명단으로 다시 만든다."""
+        for name in self.explain_fill:
+            if not os.path.isfile(self.option_uploads.get(name, "")):
+                self.option_uploads[name] = self._explain_file(name)
+
+    def _explain_files_done(self):
+        """홈넷에 올린 뒤(성공·실패 모두): 임시 수신자 엑셀을 바로 지운다."""
+        for name in self.explain_fill:
+            pii_guard.remove(self.option_uploads.get(name, ""))
+
     def _pick_option_upload(self, name: str):
         path = filedialog.askopenfilename(
             title="이 안의 수신자 엑셀 고르기", parent=self.root,
@@ -1754,7 +1858,15 @@ class App:
             self._set_option_upload(name, path)
 
     def _set_option_upload(self, name: str, path: str):
+        self._drop_explain_file(name)
         if path:
+            try:                                  # 개인정보 원칙: 주민번호·전화번호가 섞인 명단은 받지 않는다
+                pii_guard.check_upload(roster.upload_names(path))
+            except pii_guard.PrivacyStop as ex:
+                messagebox.showerror("개인정보 보호 — 작업 중지", str(ex), parent=self.root)
+                return
+            except Exception:
+                pass
             self.option_uploads[name] = path
             try:
                 self.option_counts[name] = roster.count_upload(path)
@@ -2408,6 +2520,14 @@ class App:
         if path != self.upload_path or (path and self.upload_count is None):
             self.upload_count = None
             if path:
+                try:                              # 개인정보 원칙: 주민번호·전화번호가 섞인 명단은 받지 않는다
+                    pii_guard.check_upload(roster.upload_names(path))
+                except pii_guard.PrivacyStop as ex:
+                    messagebox.showerror("개인정보 보호 — 작업 중지", str(ex), parent=self.root)
+                    path = ""
+                except Exception:
+                    pass
+            if path:
                 try:
                     self.upload_count = roster.count_upload(path)
                 except Exception as ex:
@@ -2460,6 +2580,11 @@ class App:
                     values[dtpl.RECORD_PREFIX + k] = str(rec[k])
             if rec.get("차수") not in ("", None):
                 values[dtpl.RECORD_PREFIX + "차수"] = re.sub(r"\D", "", str(rec["차수"]))
+        # 소명대상 엑셀: 구분별 소명대상 세대수(ⓒ, 소명요청 세대수·건수)와 소명제외(ⓑ = 자격검색 세대수ⓐ − ⓒ)
+        if self.explain_people is not None and not (self.current is not None and self._none(self.current)):
+            total = values.get(dtpl.RECORD_PREFIX + "세대주")
+            for k, v in explain_list.table_counts(self.explain_people, total).items():
+                values[dtpl.RECORD_PREFIX + k] = v
         for key, link in self._link_specs(dates).items():
             values[key] = link.fallback
         return values, dates
@@ -2691,6 +2816,7 @@ class App:
         self._current_body()
         docs = self._docs()
         filled = self._all_filled()
+        self._explain_files_ready()           # 메모리의 소명 명단 → 임시 엑셀(올린 뒤 바로 지움)
         # 수신자는 내부결재가 아닌 안에만, 안마다 그 안의 엑셀로 넣는다
         uploads = ["" if d.internal else self._upload_for(d) for d in docs]
         no_excel = [f"{i}안" for i, (d, u) in enumerate(zip(docs, uploads), 1)
@@ -2768,6 +2894,7 @@ class App:
         renewal = dates.get("갱신월") if "갱신월" in self.date_widgets else None
 
         def ok(todo):
+            self._explain_files_done()
             self._write_history(title, receiver, "작성완료(상신 전)")
             self._remember_renewal(file_name, renewal)
             self._carry_over(docs, values_now)
@@ -2776,6 +2903,7 @@ class App:
             messagebox.showinfo("작성 완료", f"브라우저에서 다음을 마저 해 주세요.\n\n{steps}")
 
         def err(ex):
+            self._explain_files_done()
             self._write_history(title, receiver, f"실패: {ex}")
             messagebox.showerror("작성 실패", f"{ex}\n\n[브라우저로 미리보기]에서 본문을 복사해 "
                                              "직접 붙여 넣을 수도 있습니다.")
@@ -2835,8 +2963,9 @@ class App:
                 w = csv.writer(f)
                 if new:
                     w.writerow(["시각", "서식", "제목", "수신자", "상태"])
-                w.writerow([f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}",
-                            self.current.label if self.current else "", title, receiver, status])
+                w.writerow([f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}",                # 개인정보는 가려 적는다
+                            self.current.label if self.current else "", pii_guard.mask(title),
+                            pii_guard.mask(receiver), pii_guard.mask(status)])
         except OSError as ex:
             self.log(f"⚠️ 작성 이력 저장 실패: {ex}")
 
@@ -4040,6 +4169,7 @@ class App:
         if self.root.state() == "normal":       # 다음에 같은 크기·위치의 창으로 연다
             self.cfg["window"] = self.root.geometry()
         self._save_settings()
+        pii_guard.purge()                      # 홈넷에 올리려고 잠깐 만든 명단 등(윈도 임시 폴더)
         self.root.destroy()
 
 

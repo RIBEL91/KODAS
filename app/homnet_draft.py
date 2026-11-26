@@ -299,13 +299,9 @@ def hand_receiver_text(receiver: str) -> str:
 
 
 def _save_probe(driver, name: str) -> None:
-    """자동화가 막힌 화면을 진단용으로 logs에 남긴다."""
-    try:
-        import paths
-        with open(os.path.join(paths.sub_dir("logs"), name), "w", encoding="utf-8") as f:
-            f.write(driver.page_source)
-    except Exception:
-        pass
+    """(예전) 자동화가 막힌 화면을 진단용으로 logs에 남겼다.
+    홈넷 화면에는 수신자 이름·동호수가 있어 개인정보가 파일로 남으므로 이제는 남기지 않는다."""
+    return None
 
 
 def upload_receivers(driver, sancline: str, path: str, log) -> None:
@@ -315,18 +311,28 @@ def upload_receivers(driver, sancline: str, path: str, log) -> None:
     form1이 서버로 올라간 뒤 SendFileSuccess → 엑셀 sheet1 첫 열을 ';'로 이어 수기입력에 추가한다.
     파일 칸에 경로를 직접 넣으므로 윈도 파일 창은 뜨지 않는다.
     """
-    from selenium.webdriver.common.by import By
     path = os.path.abspath(path)
     if not os.path.isfile(path):
         raise DraftError(f"수신자 엑셀 파일이 없습니다: {path}")
     # 원본 대신 명단만 담은 새 엑셀을 올린다(문서보안으로 서버가 원본을 못 읽는 경우 대비)
     original = os.path.basename(path)
+    import pii_guard
+    import roster
     try:
-        import paths
-        import roster
-        path = roster.clean_upload_copy(path, paths.sub_dir("output", "upload"))
+        # 명단 사본은 KODAS 데이터가 아니라 윈도 임시 폴더에 잠깐 만들고, 올린 뒤 바로 지운다
+        path = roster.clean_upload_copy(path, pii_guard.temp_dir())
+    except pii_guard.PrivacyStop as ex:
+        raise DraftError(str(ex)) from None
     except Exception as ex:
         raise DraftError(f"수신자 엑셀을 읽지 못했습니다: {ex}") from None
+    try:
+        _upload_receivers(driver, sancline, path, original, log)
+    finally:
+        pii_guard.remove(path)
+
+
+def _upload_receivers(driver, sancline: str, path: str, original: str, log) -> None:
+    from selenium.webdriver.common.by import By
     driver.switch_to.window(sancline)
     driver.switch_to.default_content()
     # 수신자는 엑셀에 있는 사람만 — 이 안에 이미 들어 있던 수신자는 먼저 지운다([일괄삭제]).
@@ -1294,11 +1300,6 @@ def insert_doc_link(driver, draft: str, link: DocLink, log, password: str = "") 
     if win in driver.window_handles:
         driver.switch_to.window(win)
         _save_probe(driver, "doclink_probe.html")
-        try:
-            import paths
-            driver.save_screenshot(os.path.join(paths.sub_dir("logs"), "doclink_probe.png"))
-        except Exception:
-            pass
         driver.close()
         restore("[문서링크] 창이 닫히지 않았습니다(추가되지 않음).")
 
