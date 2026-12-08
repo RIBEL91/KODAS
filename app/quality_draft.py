@@ -52,6 +52,7 @@ class Doc:
     date: dt.date | None
     key: str = ""
     to: str | None = None          # 수신자(발신자) 칸. '' = 내부결재, None = 모름(예전에 저장한 목록)
+    kind: str = ""                 # 대장 '생산' / '접수' 칸('' = 모름, 예전에 저장한 목록)
 
     def __post_init__(self):
         if not self.key:
@@ -168,7 +169,9 @@ def parse_ledger_rows(rows: list[dict], office_hint: str = "") -> list[Doc]:
         to = texts[idx + 3] if idx + 3 < len(texts) else None      # 문서번호·제목·담당자 다음이 수신자(발신자)
         if to is not None and to.lower() == "null":
             to = ""
-        docs.append(Doc(seq=int(NUM_RE.match(number)["seq"]), number=number, title=title, date=date, to=to))
+        kind = next((t for t in texts if t in ("생산", "접수")), "")     # 대장의 생산/접수 칸
+        docs.append(Doc(seq=int(NUM_RE.match(number)["seq"]), number=number, title=title, date=date, to=to,
+                        kind=kind))
     return docs
 
 
@@ -845,16 +848,16 @@ def strip_miss(basis: str) -> str:
     return "\n".join(x for x in (basis or "").split("\n") if not x.startswith(MISS_MARK)).strip()
 
 
-CACHE_V = 2        # 2: 수신자 칸까지 저장(내부결재 가리기) — 예전 목록은 한 번 다시 읽는다
+CACHE_V = 3        # 2: 수신자 칸까지 저장(내부결재 가리기) · 3: 생산/접수 칸까지 — 예전 목록은 한 번 다시 읽는다
 
 
 def docs_to_json(docs: list[Doc]) -> list:
-    return [[d.seq, d.number, d.title, d.date.isoformat() if d.date else "", d.to] for d in docs]
+    return [[d.seq, d.number, d.title, d.date.isoformat() if d.date else "", d.to, d.kind] for d in docs]
 
 
 def docs_from_json(rows: list) -> list[Doc]:
     return [Doc(seq=r[0], number=r[1], title=r[2], date=dt.date.fromisoformat(r[3]) if r[3] else None,
-                to=r[4] if len(r) > 4 else None)
+                to=r[4] if len(r) > 4 else None, kind=r[5] if len(r) > 5 else "")
             for r in rows]
 
 

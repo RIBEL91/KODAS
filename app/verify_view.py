@@ -11,6 +11,7 @@
 - [행 삭제]: 고른 줄을 지운다
 - 갱신완료가 계약완료 등(주택정기는 확정)이면 맨 위 묶음 안에 접혀 숨는다
 """
+import datetime as dt
 import os
 import threading
 import tkinter as tk
@@ -22,6 +23,23 @@ import verify_log as vl
 F = ui_kit.FONT
 WIDTHS = {"text": 100, "date": 104, "num": 58, "total": 58, "status": 130, "check": 74, "memo": 320}
 LABEL = "입주자격검색"
+PICK, WRITE = "▼", "✎"          # ▾ 눌러서 고르는 칸(월·상태·날짜) · ✎ 눌러서 글자 쓰는 칸
+
+
+def cell_mode(f, months: bool) -> str:
+    """칸 종류: 'pick'(목록·달력에서 고름) · 'write'(글자) · 'check'(눌러 체크) · 'auto'(자동) · 'memo'(아래 칸)."""
+    if f.kind == "total":
+        return "auto"
+    if f.kind == "check":
+        return "check"
+    if f.kind == "memo":
+        return "memo"
+    if f.kind in ("date", "status") or (f.key == LABEL):
+        return "pick"
+    return "write"
+
+
+HEAD_MARK = {"pick": " ▼", "write": " ✎", "check": " ☑", "auto": "", "memo": " ✎"}
 DONE = "done"           # 완료 묶음 줄의 iid
 # 날짜 칸 달력(공문 작성 화면과 같은 모양)
 CAL = dict(locale="ko_KR", firstweekday="sunday", showweeknumbers=False,
@@ -35,9 +53,11 @@ CAL = dict(locale="ko_KR", firstweekday="sunday", showweeknumbers=False,
 
 
 class VerifyDialog(tk.Toplevel):
-    def __init__(self, master, cfg: dict, k: float = 1.0):
+    def __init__(self, master, cfg: dict, k: float = 1.0, on_change=None):
         super().__init__(master)
         self.cfg, self.k = cfg, k
+        self.on_change = on_change or (lambda: None)     # 저장할 때마다 부른다(홈 '이달의 업무'를 다시 그린다)
+        self.want = None                 # 불러오기가 끝나면 보여 줄 칸(goto)
         self.title("자격검증 기록 — 주민등록 검증결과")
         self.geometry(f"{int(1240 * k)}x{int(720 * k)}")
         self.configure(background=ui_kit.PAGE)
@@ -46,6 +66,7 @@ class VerifyDialog(tk.Toplevel):
         self.editor = None               # (view, rec, field, widget, 처음 글자)
         self.queue: list = []            # 저장할 것 [{"sheet": key, "rec": 기록, "status": 상태 바뀜}]
         self.busy = False
+        self.loaded = False              # 처음 불러오기가 끝났는지(그 전엔 예시 줄을 보이지 않는다)
 
         top = ttk.Frame(self, padding=(14, 12, 14, 4))
         top.pack(fill="x")
@@ -94,15 +115,15 @@ class VerifyDialog(tk.Toplevel):
         cell = ttk.Label(bar, foreground=ui_kit.PRIMARY_D, font=(F, 10, "bold"))
         cell.pack(side="left", padx=12)
         ttk.Label(bar, foreground=ui_kit.SUB,
-                  text="두 번 누르기·글자 치기·Enter로 고치기  |  Enter 아래로 · Tab 오른쪽으로 · Esc 취소  |  "
-                       "총계는 자동").pack(side="right")
+                  text="▼ 칸: 눌러서 목록·달력에서 고르기  |  ✎ 칸: 눌러서 글자 쓰기  |  ☑ 칸: 눌러서 체크  |  "
+                       "Enter 아래로 · Tab 오른쪽 · Esc 취소").pack(side="right")
         box = ttk.Frame(tab)
         box.pack(fill="both", expand=True)
         cols = [f.key for f in s.fields]
         tree = ttk.Treeview(box, columns=cols, show="headings", selectmode="browse", style="Grid.Treeview")
         for f in s.fields:
             head = ("월" if v.months else "구분") if f.key == LABEL else f.key
-            tree.heading(f.key, text=head.replace("(문서통보일)", ""))
+            tree.heading(f.key, text=head.replace("(문서통보일)", "") + HEAD_MARK[cell_mode(f, v.months)])
             tree.column(f.key, width=int(WIDTHS[f.kind] * self.k), anchor="w" if f.kind == "memo" else "center",
                         stretch=f.kind == "memo")
         tree.tag_configure("even", background=ui_kit.HOVER_SOFT)     # 짝수 줄은 옅은 디자인 색(줄 구분, 사용자 2026-11-23)
@@ -129,8 +150,12 @@ class VerifyDialog(tk.Toplevel):
         memo.pack(fill="x", pady=(4, 0))
         memo.bind("<Control-Return>", lambda _e, v=v: (self._memo_save(v), "break")[1])
         memo.bind("<FocusOut>", lambda _e, v=v: self._memo_save(v))
+        frame = [tk.Frame(tree, background=ui_kit.PRIMARY) for _ in range(4)]   # 고른 칸 네모 테두리
         self.tabs[v.key] = {"tree": tree, "cell": cell, "col": 0, "open": False,
-                            "memo": memo, "memo_lbl": mlbl, "memo_rec": None}
+                            "memo": memo, "memo_lbl": mlbl, "memo_rec": None, "frame": frame}
+        tree.bind("<Motion>", lambda e, v=v: self._hover(v, e), add="+")
+        tree.bind("<Configure>", lambda _e, v=v: self.after(1, lambda: self._draw_box(v)), add="+")
+        tree.bind("<MouseWheel>", lambda _e, v=v: self.after(30, lambda: self._draw_box(v)), add="+")
         tree.bind("<Button-1>", lambda e, v=v: self._click(v, e))
         tree.bind("<Double-1>", lambda e, v=v: self._double(v, e))
         tree.bind("<Return>", lambda _e, v=v: self._edit(v))
@@ -180,13 +205,21 @@ class VerifyDialog(tk.Toplevel):
     def _sel(self, v: vl.View) -> dict | None:
         """고른 줄의 기록(완료 묶음 줄을 골랐으면 None)."""
         sel = self.tabs[v.key]["tree"].selection()
-        if not sel or sel[0] == DONE:
+        if not sel or sel[0] == DONE or not sel[0].isdigit():
             return None
         return self._rec(v.sheet, int(sel[0]))
 
     @staticmethod
     def _cell_text(rec: dict, f: vl.Field) -> str:
-        return vl.show(rec.get(f.key, "")).replace("\n", " ⏎ ")
+        text = vl.show(rec.get(f.key, "")).replace("\n", " ⏎ ")
+        mode = cell_mode(f, True)
+        if mode == "pick":               # 고르는 칸은 ▾ 표시(엑셀 드롭다운처럼)
+            return f"{text}  {PICK}" if text else PICK
+        if mode == "write" and not text:
+            return WRITE                 # 빈 글자 칸은 ✎ 표시(여기에 쓸 수 있음)
+        if mode == "check" and not text:
+            return "☐"
+        return text
 
     def _saving(self, rec: dict) -> bool:
         return any(q["rec"] is rec for q in self.queue)
@@ -197,6 +230,10 @@ class VerifyDialog(tk.Toplevel):
         tree = t["tree"]
         tree.delete(*tree.get_children())
         rows = self.rows[v.sheet.key]
+        if not rows and self.loaded:               # 기록이 없으면 [＋ 행 추가]를 누른 것처럼 빈 줄 하나(사용자 요청 2026-12-03)
+            blank = self._blank_row(v)
+            rows.append(blank)
+            self.after_idle(lambda s=v.sheet, r=blank: self._save(s, r))    # 표를 다 그린 뒤 저장
         done = [r for r in rows if vl.is_done(v.sheet, r)]
         rest = [r for r in rows if not vl.is_done(v.sheet, r)]
         if done:
@@ -251,10 +288,18 @@ class VerifyDialog(tk.Toplevel):
             self.after(1, lambda: self._toggle_done(v))
             return "break"
         col = tree.identify_column(e.x)
+        before = (tuple(tree.selection()), t["col"])
         if col:
             t["col"] = max(0, int(col[1:]) - 1)
         row = tree.identify_row(e.y)
         f = v.sheet.fields[t["col"]] if col else None
+        if (f is not None and row and row != DONE and tree.identify_region(e.x, e.y) == "cell"
+                and (cell_mode(f, v.months) == "pick"
+                     or (cell_mode(f, v.months) == "write" and before == ((row,), t["col"])))):
+            tree.selection_set(row)       # ▾ 칸은 한 번 눌러 목록·달력, ✎ 칸은 고른 칸을 한 번 더 누르면 쓰기
+            tree.focus(row)
+            self.after(1, lambda: (self._show_cell(v), self._edit(v)))
+            return "break"
         if f is not None and f.kind == "check" and row and row != DONE and tree.identify_region(e.x, e.y) == "cell":
             rec = self._rec(v.sheet, int(row))
             if rec is not None:          # 소명안내 칸은 한 번 눌러 체크
@@ -316,10 +361,14 @@ class VerifyDialog(tk.Toplevel):
         self._memo_load(v, rec)
         if rec is None:
             t["cell"].config(text="")
+            self._draw_box(v)
             return
         f = v.sheet.fields[t["col"]]
         name = str(rec.get(LABEL, "")).replace("\n", " ")
-        t["cell"].config(text=f"▶ {name} · {f.key}")
+        how = {"pick": "눌러서 고르기", "write": "글자를 치거나 한 번 더 누르면 쓰기", "check": "눌러서 체크",
+               "auto": "자동 계산", "memo": "아래 칸에 쓰기"}[cell_mode(f, v.months)]
+        t["cell"].config(text=f"▶ {name} · {f.key}  ({how})")
+        self._draw_box(v)
 
     def _move_col(self, v: vl.View, d: int):
         t = self.tabs[v.key]
@@ -398,6 +447,8 @@ class VerifyDialog(tk.Toplevel):
                                   font=(F, 10))
                 ed.insert(0, start if first is None else first)
                 ed.bind("<<ComboboxSelected>>", lambda _e: self._commit(v, rec, f, ed, 0, move=False))
+                if first is None:                                           # 목록을 바로 펼친다
+                    self.after(30, lambda: (ed.winfo_exists() and ed.event_generate("<Down>")))
             else:
                 ed = ttk.Entry(tree, font=(F, 10))
                 ed.insert(0, start if first is None else first)
@@ -412,7 +463,43 @@ class VerifyDialog(tk.Toplevel):
         ed.bind("<FocusOut>", lambda _e: self.after(10, lambda: self._focus_out(ed)))
         ed.focus_set()
         self.editor = (v, rec, f, ed, start)
+        self._draw_box(v)                 # 고치는 동안은 테두리를 숨긴다
         return "break"
+
+    def _draw_box(self, v: vl.View):
+        """고른 칸에 네모 테두리를 그린다(어느 칸에 쓰는지 보이게)."""
+        t = self.tabs.get(v.key)
+        if not t:
+            return
+        tree, fr = t["tree"], t["frame"]
+        rec = self._sel(v)
+        box = None
+        if rec is not None and not self.editor:
+            try:
+                box = tree.bbox(str(rec["_row"]), v.sheet.fields[t["col"]].key)
+            except tk.TclError:
+                box = None
+        if not box:
+            for w in fr:
+                w.place_forget()
+            return
+        x, y, w, h = box
+        b = 2
+        fr[0].place(x=x, y=y, width=w, height=b)
+        fr[1].place(x=x, y=y + h - b, width=w, height=b)
+        fr[2].place(x=x, y=y, width=b, height=h)
+        fr[3].place(x=x + w - b, y=y, width=b, height=h)
+
+    def _hover(self, v: vl.View, e):
+        """마우스 모양: 글자 칸은 I(글자 커서), 고르는·체크 칸은 손가락."""
+        tree = self.tabs[v.key]["tree"]
+        cur = ""
+        row, col = tree.identify_row(e.y), tree.identify_column(e.x)
+        if row and row != DONE and col and tree.identify_region(e.x, e.y) == "cell":
+            mode = cell_mode(v.sheet.fields[max(0, int(col[1:]) - 1)], v.months)
+            cur = {"write": "xterm", "memo": "xterm", "pick": "hand2", "check": "hand2"}.get(mode, "")
+        if str(tree.cget("cursor")) != cur:
+            tree.configure(cursor=cur)
 
     def _focus_out(self, ed):
         if self.editor and self.editor[3] is ed:
@@ -433,6 +520,7 @@ class VerifyDialog(tk.Toplevel):
         else:
             self.editor = None
             ed.destroy()
+            self.after(1, lambda: self._draw_box(v))
 
     def _commit(self, v: vl.View, rec: dict, f: vl.Field, ed, down: int, right: bool = False, move: bool = True):
         if not self.editor or self.editor[3] is not ed:
@@ -441,6 +529,7 @@ class VerifyDialog(tk.Toplevel):
         raw = (ed.get("1.0", "end-1c") if isinstance(ed, tk.Text) else ed.get()).strip()
         self.editor = None
         ed.destroy()
+        self.after(50, lambda: self._draw_box(v))
         s = v.sheet
         tree, t = self.tabs[v.key]["tree"], self.tabs[v.key]
         if raw != start.strip():          # 바뀐 것만 저장
@@ -496,14 +585,24 @@ class VerifyDialog(tk.Toplevel):
         return "break"
 
     # ---------------- 행 추가 ----------------
+    def _blank_row(self, v: vl.View) -> dict:
+        """새 줄(아직 저장 안 함). 월 탭은 마지막 달 다음 달, 처음이면 이번 달(YY-M월)."""
+        s = v.sheet
+        rows = self.rows[s.key]
+        rec = {f.key: "" for f in s.fields}
+        if v.months:
+            today = dt.date.today()
+            rec[LABEL] = vl.next_label(rows) or f"{today.year % 100}-{today.month}월"
+        else:
+            rec[LABEL] = (s.label_choices or vl.OTHER_NAMES)[0] or ""
+        rec["_row"] = max([r["_row"] for r in rows], default=0) + 1     # 마지막 기록 아래(저장 기록은 1번부터)
+        return rec
+
     def _add_row(self, v: vl.View):
         self._close_editor(True)
         s = v.sheet
         rows = self.rows[s.key]
-        row = max([r["_row"] for r in rows], default=vl.FIRST_ROW - 1) + 1     # 시트의 마지막 기록 아래
-        rec = {f.key: "" for f in s.fields}
-        rec[LABEL] = (vl.next_label(rows) if v.months else (s.label_choices or vl.OTHER_NAMES)[0]) or ""
-        rec["_row"] = row
+        rec = self._blank_row(v)
         rows.append(rec)
         self._save(s, rec)
         self._fill_tree(v, keep=rec)
@@ -546,6 +645,7 @@ class VerifyDialog(tk.Toplevel):
                         self._fill_tree(v, keep=rec)
             else:
                 self._refresh_rec(s, rec)
+            self.on_change()
             if self.queue:
                 self._pump()
             else:
@@ -604,6 +704,7 @@ class VerifyDialog(tk.Toplevel):
 
         def done(res):
             book, n = res
+            self.loaded = True
             for s in vl.SHEETS:
                 self.rows[s.key] = book.rows[s.key]
             for v in vl.VIEWS:
@@ -612,11 +713,34 @@ class VerifyDialog(tk.Toplevel):
                 self._fill_tree(v)
             self._set_status(f"관계철 엑셀에서 기록 {n}줄을 가져왔습니다. 이제부터는 엑셀과 따로 저장됩니다."
                              if n is not None else "")
+            if self.want:
+                self.goto(self.want)
 
         def fail():
             for v in vl.VIEWS:
                 self._fill_tree(v)
         self._run(job, done, fail)
+
+    def goto(self, want: dict):
+        """홈 '이달의 업무'에서 눌렀을 때: 갱신계약 탭의 그 줄·그 칸을 골라 보여 준다."""
+        if not self.loaded:
+            self.want = want
+            return
+        self.want = None
+        self._close_editor(True)
+        v = next(x for x in vl.VIEWS if x.sheet is vl.RENEW)
+        rec = next((r for r in self.rows[v.sheet.key]
+                    if all(r.get(k) == want[k] for k in (LABEL, vl.ASKED))), None)
+        t = self.tabs[v.key]
+        self.nb.select(vl.VIEWS.index(v))
+        if rec is None or not t["tree"].exists(str(rec["_row"])):
+            return
+        t["col"] = [f.key for f in v.sheet.fields].index(want["col"])
+        t["tree"].selection_set(str(rec["_row"]))
+        t["tree"].focus(str(rec["_row"]))
+        t["tree"].see(str(rec["_row"]))
+        t["tree"].focus_set()
+        self.after(30, lambda: self.winfo_exists() and self._show_cell(v))
 
     def _delete_row(self, v: vl.View):
         self._close_editor(True)
@@ -636,6 +760,7 @@ class VerifyDialog(tk.Toplevel):
         self._memo_load_empty(v)
         self._fill_tree(v)
         self._set_status(f"'{name}' 줄을 지웠습니다.")
+        self.on_change()
 
     # ---------------- 엑셀로 받기 · 올려 적용 ----------------
     def _wait_saved(self) -> bool:
@@ -697,6 +822,7 @@ class VerifyDialog(tk.Toplevel):
                 self._fill_tree(v)
             self._set_status("✅ 엑셀 내용을 적용했습니다 — "
                              + " · ".join(f"{k} {n}줄" for k, n in counts.items()))
+            self.on_change()
         self._run(lambda: vl.store_import_xlsx(path), done)
 
     def _close(self):

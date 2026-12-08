@@ -20,8 +20,7 @@ BASIC = [
     ("단지약칭", "단지 약칭", "", "예: 우산3 (우산3마이홈, 우산3단지 입주민)"),
     ("공급유형", "공급유형", "", "예: 영구임대, 국민임대"),
     ("총세대수", "총세대수", "", "비우면 평형별 세대수를 더해 자동으로 넣습니다"),
-    ("주거행복지원센터", "주거행복지원센터", "", "예: 광주우산3 주거행복지원센터"),
-    ("주거복지상담실", "주거복지상담실", "", "예: 광주우산3주거복지상담실"),
+    ("주거행복지원센터", "주거행복지원센터", "", "단지명으로 자동: 광주양림2 → 광주양림2 주거행복지원센터"),
 ]
 ACCOUNT = [
     ("계좌번호", "계좌번호", "", "관리비예치금 청구 등"),
@@ -37,6 +36,7 @@ DERIVED = [
     ("평형수", "평형 개수"),
     ("평형목록", "평형 목록 (39.85㎡, 39.87㎡ …)"),
     ("평형별세대", "평형별 세대수 (39.85㎡ 588세대 …)"),
+    ("주거복지상담실", "주거복지상담실 (단지명으로 자동: 광주양림2주거복지상담실)"),
 ]
 
 
@@ -71,6 +71,18 @@ def short_name(complex_name: str) -> str:
         if b.startswith(r) and len(b) > len(r):
             return b[len(r):]
     return b
+
+
+def center_name(complex_name: str) -> str:
+    """단지명 → 주거행복지원센터 이름. 광주양림2 → 광주양림2 주거행복지원센터"""
+    b = _base(complex_name)
+    return f"{b} 주거행복지원센터" if b else ""
+
+
+def counsel_name(complex_name: str) -> str:
+    """단지명 → 주거복지상담실 이름(화면 칸은 2026-12-02에 뺌, 서식 월별42·43이 씀)."""
+    b = _base(complex_name)
+    return f"{b}주거복지상담실" if b else ""
 
 
 def _num(s) -> float:
@@ -116,6 +128,9 @@ def resolve(info: dict) -> dict:
         out["총세대수"] = f"{int(sum(_num(n) for _, n in types)):,}"
     elif out["총세대수"]:
         out["총세대수"] = f"{int(_num(out['총세대수'])):,}"
+    if not out["주거행복지원센터"]:
+        out["주거행복지원센터"] = center_name(out["단지명"])
+    out["주거복지상담실"] = str(info.get("주거복지상담실", "") or "").strip() or counsel_name(out["단지명"])
     out["평형수"] = str(len(types)) if types else ""
     out["평형목록"] = ", ".join(f"{a}㎡" for a, _ in types)
     out["평형별세대"] = ", ".join(f"{a}㎡ {int(_num(n)):,}세대" if n else f"{a}㎡" for a, n in types)

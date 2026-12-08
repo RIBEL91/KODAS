@@ -1,4 +1,4 @@
-"""내 데이터 내려받기·등록하기(환경 설정).
+"""데이터 저장하기·가져오기(환경 설정).
 
 KODAS 데이터 폴더(설정·단지기본정보·서식·자격검증 기록·나의공문·업무일정·품질평가 대장 등)를
 zip 파일 하나로 묶어 내려받고, 그 파일을 다른 PC(또는 새 KODAS)에서 등록하면 같은 설정으로 쓴다.
@@ -82,7 +82,7 @@ def check_zip(src: str) -> dict:
     with z:
         names = z.namelist()
         if MARK not in names:
-            raise DataError("KODAS [내 데이터 내려받기]로 만든 파일이 아닙니다.")
+            raise DataError("KODAS [데이터 저장하기]로 만든 파일이 아닙니다.")
         for nm in names:
             p = nm.replace("\\", "/")
             if p.startswith("/") or ".." in p.split("/") or ":" in p:
@@ -153,7 +153,7 @@ def wipe(folder: str | None = None) -> list[str]:
 # ---------------- 자동 백업(한 달마다) ----------------
 # 데이터 초기화·실수로 지움에 대비해, KODAS를 켤 때 마지막 자동 백업이 한 달(AUTO_DAYS일)이 지났으면
 # 내 데이터를 zip으로 남긴다. 자리는 KODAS 데이터 '밖'(KODAS.exe 옆 'KODAS 자동백업')이라 초기화해도 남는다.
-# 되살리기: [환경 설정 → 내 데이터 등록하기]에서 그 zip을 고른다. 최근 AUTO_KEEP개만 남긴다.
+# 되살리기: [환경 설정 → 데이터 가져오기]에서 그 zip을 고른다. 최근 AUTO_KEEP개만 남긴다.
 AUTO_DIR_NAME = "KODAS 자동백업"
 AUTO_PREFIX = "KODAS 자동백업_"
 AUTO_DAYS = 30

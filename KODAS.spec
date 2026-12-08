@@ -13,7 +13,7 @@ P = lambda *x: os.path.join(ROOT, *x)
 
 datas = [(P('assets'), 'assets'), (P('서식'), '서식')]
 binaries = []
-hiddenimports = ['babel.numbers']
+hiddenimports = ['babel.numbers', 'win32timezone', 'pystray._win32']      # 열린 엑셀의 날짜 칸을 COM으로 읽을 때 pywin32가 부른다
 datas += collect_data_files('sv_ttk')
 datas += collect_data_files('babel')
 hiddenimports += collect_submodules('selenium')         # webdriver.Chrome/Edge 지연 임포트

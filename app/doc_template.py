@@ -17,6 +17,8 @@
     선택안: 1_가; 2_나                   ← (선택) 서식\선택안 폴더의 서식을 골라 2안·3안…으로 함께 작성
     없음표시: 소명대상 없음               ← (선택) 선택안 옆에 이 체크칸을 두고, 체크하면 선택안을 빼고
                                            1안 제목 끝 괄호 안에 ', 소명대상 없음'을 붙인다
+    선택안버튼: 미갱신세대 계약체결 촉구안내 ← (선택) 선택안을 체크칸 대신 이 단추로 2안에 붙인다(처음엔 안 붙음).
+                                           선택안 이름은 서식\선택안 폴더 또는 목록의 서식 이름
     ---
     본문 …
 
@@ -31,6 +33,7 @@
 - {선택:형별=단지:평형|형}              : 고를 것을 단지기본정보의 평형1~6에서 가져온다. '|' 뒤는 넣는 모양:
                                        형 51 · 면적 51.93 · 형별 51형(전용면적 51.93㎡) · (없으면) 51.93
                                        {선택값:형별|형}처럼 표 줄에서도 쓴다
+- {선택:형별=단지:형}                  : 단지기본정보 평형을 형으로 묶어 고른다(59.59·59.76 → 59 하나). 36, 59처럼 넣는다
 - {숫자:항목} {숫자:항목=3200}          : 숫자 칸(1,234처럼 쉼표를 넣어 보여 준다)
 - {금액:항목}                         : 금액 칸. 113560 → 금113,560원(금일십일만삼천오백육십원)
 - {계산:이름=식}                       : 다른 칸으로 계산한 값. 예: {계산:금액=수량*단가}
@@ -42,6 +45,10 @@
 - {심사결과링크}                       : 같은 차수의 '입주자격심사 결과' 문서를 넣는 자리
 - {소명안내링크}                       : 같은 갱신월의 '소명 안내' 문서를 넣는 자리
 - {중복입주링크}                       : {선택:분기=1|2|3|4}로 고른 분기의 '중복입주 검색결과 통보' 문서를 넣는 자리
+꾸밈(원본 공문 모양 그대로 옮길 때)
+- [굵게]…[/굵게]  [밑줄]…[/밑줄]  [빨강]…[/빨강]  : 글자 꾸밈(겹쳐 써도 된다)
+- 표 칸 맨 앞 [배경:#FFF2CC]                      : 칸 배경색, [선없음] : 칸 테두리 없음(절차표 화살표 칸)
+- 본문에 [빨강]을 직접 쓴 서식은 중요한 날짜를 저절로 빨갛게 하지 않는다(원본 그대로)
 표
 - '|'로 시작하는 줄이 이어지면 표. 첫 줄(또는 '|---|' 위의 줄들)이 머리글.
 - 칸 안 줄바꿈은 <br>, '^'는 위 칸과 합치기, '<'는 왼쪽 칸과 합치기.
@@ -72,12 +79,15 @@ COMPLEX: dict[str, str] = {}
 
 
 def choice_source(spec: str) -> list[str]:
-    """{선택:이름=…}의 고를 것들. '36|46|51'은 그대로, '단지:평형'은 단지기본정보 평형칸의 값."""
+    """{선택:이름=…}의 고를 것들. '36|46|51'은 그대로, '단지:평형'은 단지기본정보 평형칸의 값,
+    '단지:형'은 그 평형을 형 숫자로 묶은 것(59.59·59.76 → 59)."""
     s = (spec or "").strip()
     if s.startswith(COMPLEX_PREFIX):
         name = s[len(COMPLEX_PREFIX):].split("|")[0].strip()
-        if name == "평형":
+        if name in ("평형", "형"):
             vals = [COMPLEX.get(f"평형{i}", "").strip() for i in range(1, 21)]     # 평형 추가로 20칸까지
+            if name == "형":
+                vals = list(dict.fromkeys(fmt_choice(v, "형") for v in vals))
         else:
             vals = COMPLEX.get(name, "").split(",")
         return [v.strip() for v in vals if v.strip()]
@@ -166,6 +176,10 @@ def fmt_date(d: dt.date, style: str = "") -> str:
         "짧은년": f"'{yy}년",
         "짧은년월": f"'{yy}년 {d.month}월",
         "분기만": f"{(d.month - 1) // 3 + 1}분기",
+        "짧은일": f"'{yy}. {d.month}. {d.day}.",          # '26. 12. 7.
+        "짧은붙은일": f"'{yy}.{d.month}.{d.day}.",         # '26.12.7.
+        "월일점": f"{d.month}.{d.day}.",                   # 12.24.
+        "일긴요일": f"{d.year}년 {d.month}월 {d.day}일({wd}요일)",
     }
     if style in more:
         return more[style]
@@ -174,11 +188,13 @@ def fmt_date(d: dt.date, style: str = "") -> str:
 
 DATE_STYLES = ("요일", "일", "월", "월만", "년월", "년", "분기", "점", "점요일",
                "공문", "공문요일", "일자", "일요일", "월일", "월일요일",
-               "년월점", "점월", "짧은월", "짧은년", "짧은년월", "분기만", "표점")
+               "년월점", "점월", "짧은월", "짧은년", "짧은년월", "분기만", "표점",
+               "짧은일", "짧은붙은일", "월일점", "일긴요일")
 # 날짜 칸이 달만 고르는 칸이 되는 형식. 월·월만·년월은 칸 이름이 '…월'일 때만(임대 서식 그대로),
 # 아래 형식은 이름과 상관없이 달만 고른다(관리업무 서식).
 MONTH_STYLES = ("년월점", "점월", "짧은월", "짧은년", "짧은년월", "분기만")
-DAY_STYLES = ("요일", "일", "점", "점요일", "공문", "공문요일", "일자", "일요일", "월일", "월일요일")
+DAY_STYLES = ("요일", "일", "점", "점요일", "공문", "공문요일", "일자", "일요일", "월일", "월일요일",
+              "짧은일", "짧은붙은일", "월일점", "일긴요일")
 
 # ---------------- 금액·숫자·계산 ----------------
 _DIGITS = "영일이삼사오육칠팔구"
@@ -313,6 +329,13 @@ class Template:
     cycle: str = "수시"     # 서식 목록 묶음: 매월 작성 / 수시 작성
     options: list = field(default_factory=list)   # 골라서 2안·3안…으로 붙일 서식 이름(서식\선택안 폴더)
     none_label: str = ""    # 선택안 대상이 없을 때 체크하는 칸 이름(예: 소명대상 없음)
+    receiver_convert: str = ""   # 머리말 '수신자변환: 갱신대상생성' — WISE 갱신대상 엑셀을 '동 호 입주자 귀하' 수신자 엑셀로 바꿔 넣는 단추
+    attach_hwp: str = ""     # 머리말 '붙임한글: 붙임1 국민임대 갱신계약 사전 서류제출 안내문' — 날짜를 채운 한글 안내문을 첨부파일로 올린다(renewal_notice)
+    attach_hint: str = ""    # 머리말 '붙임엑셀안내: …' — [📎 붙임 엑셀 넣기] 옆에 보일 안내 글(어디서 받은 엑셀인지)
+    upload_hint: str = ""    # 머리말 '수신자엑셀안내: …' — [📎 업로드할 엑셀 고르기] 옆에 보일 안내 글
+    attach_excel: str = ""   # 머리말 '붙임엑셀: 붙임 정기주택 검색' — 엑셀을 넣으면 열기 암호를 건 사본을 이 이름으로 1안 첨부파일에 올린다
+    options_hidden: bool = False  # 머리말 '선택안가림: 예' — 선택안(2안·3안…)을 화면에서 가리고 쓰지 않는다
+    option_button: str = ""  # 머리말 '선택안버튼: …' — 선택안을 체크칸 대신 이 이름의 단추로 붙였다 뗐다 한다(처음엔 안 붙음)
     bundle: str = ""        # 서식 고르기의 펼침 묶음 이름(없으면 구분으로 묶는다)
     order: int = 0          # 묶음 안 차례(0이면 파일 번호 차례)
     extras: list = field(default_factory=list)   # 본문에 안 나오고 계산에만 쓰는 입력칸(머리말 '입력:')
@@ -425,7 +448,11 @@ def parse(text: str, path: str = "") -> Template:
                     memo=meta.get("메모", ""), area=meta.get("분야", "") or "임대",
                     cycle=cycle if cycle in ("매월", "매주") else "수시",
                     options=[x.strip() for x in meta.get("선택안", "").split(";") if x.strip()],
-                    none_label=meta.get("없음표시", ""), bundle=meta.get("묶음", ""),
+                    none_label=meta.get("없음표시", ""), option_button=meta.get("선택안버튼", ""),
+                    receiver_convert=meta.get("수신자변환", ""), attach_excel=meta.get("붙임엑셀", "").strip(),
+                    attach_hwp=meta.get("붙임한글", "").strip(), upload_hint=meta.get("수신자엑셀안내", "").strip(),
+                    attach_hint=meta.get("붙임엑셀안내", "").strip(),
+                    options_hidden=meta.get("선택안가림", "").strip() in ("예", "1", "true", "True"), bundle=meta.get("묶음", ""),
                     order=int(meta["순서"]) if meta.get("순서", "").isdigit() else 0,
                     extras=extras, carry=carry,
                     external_receiver=meta.get("수신자찾기", "") == EXTERNAL_RECEIVER,
@@ -468,6 +495,20 @@ def dump(t: Template) -> str:
         head.append("선택안: " + "; ".join(t.options))
     if t.none_label:
         head.append(f"없음표시: {t.none_label}")
+    if t.option_button:
+        head.append(f"선택안버튼: {t.option_button}")
+    if t.receiver_convert:
+        head.append(f"수신자변환: {t.receiver_convert}")
+    if t.attach_excel:
+        head.append(f"붙임엑셀: {t.attach_excel}")
+    if t.attach_hwp:
+        head.append(f"붙임한글: {t.attach_hwp}")
+    if t.upload_hint:
+        head.append(f"수신자엑셀안내: {t.upload_hint}")
+    if t.attach_hint:
+        head.append(f"붙임엑셀안내: {t.attach_hint}")
+    if t.options_hidden:
+        head.append("선택안가림: 예")
     if t.cycle in ("매월", "매주"):
         head.append(f"주기: {t.cycle}")
     if t.bundle:
@@ -763,12 +804,23 @@ def _units(s: str) -> int:
 # 들여쓰기는 2배가 되고 왼쪽 여백은 음수가 되기도 한다). 그래서 웹한글로 보낼 HTML에는 여백을 쓰지 않고
 # 문단 맨 앞에 이 표식을 넣는다. 본문을 넣은 뒤 표식마다 [문단 모양]으로 여백을 주고 표식은 지운다
 # (homnet_draft.apply_para_marks). 값은 HWPUNIT(1pt = 100).
-PARA_MARK_RE = re.compile(r"【문단:(\d+):(-?\d+)】")   # 【】는 완성형(KS X 1001)에도 있어 어디서나 깨지지 않는다
+PARA_MARK_RE = re.compile(r"【문단:(\d+):(-?\d+)(?::(\d):(\d+))?】")   # 【】는 완성형(KS X 1001)에도 있어 어디서나 깨지지 않는다
 
 
-def para_mark(left_pt: float, indent_pt: float) -> str:
+# 표식 뒤 둘(있으면): 글자 단위 줄 나눔 1/0, 줄 간격 %(0이면 그대로).
+# 서식 본문 맨 앞의 문단 모양 지시(원본 공문 줄 위치 그대로 옮길 때). 한 줄에 하나:
+#   [줄간격:130]  본문 줄 간격(%)      [표줄간격:120]  표 칸 줄 간격(%)
+#   [줄나눔:글자]  한글을 글자 단위로 나눔(기본은 어절)   [정렬:양쪽]  양쪽 정렬
+_LAYOUT_RE = re.compile(r"^\[(줄간격|표줄간격|줄나눔|정렬):([^\]]+)\]\s*$")
+_LAYOUT = {}      # _to_html이 본문을 바꾸는 동안만 쓰는 값
+
+
+def para_mark(left_pt: float, indent_pt: float, lsp: int = 0) -> str:
     """한글 문단 모양: 첫 줄은 왼쪽 여백에서, 나머지 줄은 |내어쓰기|만큼 더 들어가서 시작한다."""
-    return f"【문단:{round(left_pt * 100)}:{round(indent_pt * 100)}】"
+    base = f"【문단:{round(left_pt * 100)}:{round(indent_pt * 100)}"
+    if _LAYOUT.get("char_break") or lsp:
+        return base + f":{1 if _LAYOUT.get('char_break') else 0}:{lsp}】"
+    return base + "】"
 
 
 # 웹한글은 HTML 표 칸의 '문단 끝' 글자 모양을 기본(함초롬바탕 10pt)으로 둔다. 그래서 칸 글자를 지우고
@@ -781,18 +833,20 @@ def table_mark(no: int, pt: int) -> str:
     return f"【표:{no}:{pt}】"
 
 
-def _body_p(line: str, pt: int = FONT_PT, lh: str = LINE_HEIGHT, hwp: bool = False,
+def _body_p(line: str, pt: int = FONT_PT, lh: str | None = None, hwp: bool = False,
             lead_w: float | None = None, cell: bool = False, force: bool = False) -> str:
     """본문(또는 표 칸) 한 줄. 둘째 줄부터는 항목 기호 뒤 글자에 맞춰 줄이 바뀌게(내어쓰기) 한다.
     예) '  가. 무주택 …'  → 왼쪽 여백 = '  ' (한글 1자), 첫 줄 뒤 줄은 '가. ' 실제 너비만큼 더 들어간다.
     lead_w: 들여쓰기 너비를 직접 줄 때(붙임 둘째 줄을 '붙임  ' 뒤 열에 맞출 때).
     hwp=True면 여백 대신 문단 앞에 para_mark 표식을 넣는다(웹한글용)."""
+    lh = lh or _LAYOUT.get("lh") or LINE_HEIGHT
+    align = "justify" if _LAYOUT.get("justify") and not cell else "left"
     stripped = line.lstrip(" ")
     lead = line[:len(line) - len(stripped)]
     m = _MARK_RE.match(stripped)
     head = m.group(0) if m else ""
     lead_w = _lead_pt(lead, pt) if lead_w is None else lead_w
-    head_w = _width_pt(head, pt)
+    head_w = _width_pt(plain(head), pt)
     if hwp:
         # 웹한글은 &nbsp;를 보통 빈칸으로 바꿔 넣는다(한글 2020으로 확인) → 너비 계산과 맞는다
         # 웹한글의 굴림은 숫자·마침표·빈칸도 모두 반각(0.5em)으로 찍힌다 → 기호 폭은 칸 수로 계산
@@ -800,9 +854,10 @@ def _body_p(line: str, pt: int = FONT_PT, lh: str = LINE_HEIGHT, hwp: bool = Fal
             lead_w, head_w = lead_w / 2, head_w / 2
         else:
             head_w = _units(head) * pt / 2
-        mark = para_mark(lead_w, -head_w)   # 기호 없는 줄도 표식을 넣어 어절 단위 줄 나눔을 준다
-        return _p(mark + (_line_html(stripped, force) or "&nbsp;"), "left", pt, lh=lh)
-    return _p(emphasize(escape(stripped), force) or "&nbsp;", "left", pt, left=lead_w + head_w, first=-head_w, lh=lh, pre=True)
+        lsp = int(str(lh).rstrip("%")) if _LAYOUT.get("lh") or _LAYOUT.get("cell_lh") else 0
+        mark = para_mark(lead_w, -head_w, lsp)   # 기호 없는 줄도 표식을 넣어 어절 단위 줄 나눔을 준다
+        return _p(mark + (_line_html(stripped, force) or "&nbsp;"), align, pt, lh=lh)
+    return _p(decorate(emphasize(escape(stripped, quote=False), force)) or "&nbsp;", align, pt, left=lead_w + head_w, first=-head_w, lh=lh, pre=True)
 
 
 # ---------------- 중요한 날짜는 빨간 글씨 ----------------
@@ -829,12 +884,83 @@ def emphasize(text_html: str, force: bool = False) -> str:
     return EMPH_DATE_RE.sub(sub, text_html)
 
 
+_DECO = {"굵게": ('<b style="font-weight:bold;">', "</b>"),
+         "밑줄": ('<u style="text-decoration:underline;">', "</u>"),
+         # 자동 빨간 날짜(emphasize)와 감싸는 순서를 달리해 emph=False 때 지워지지 않게 한다
+         "빨강": (f'<span style="color:{EMPH_COLOR};"><font color="{EMPH_COLOR}">', "</font></span>")}
+_DECO_RE = re.compile(r"\[줄바꿈\]|\[/?(?:굵게|밑줄|빨강)\]|\[(?:크기|자간):-?\d+(?:\.\d+)?\]|\[/(?:크기|자간)\]")
+_TAG_RE = re.compile(r"\[(/?)(굵게|밑줄|빨강|크기|자간)(?::(-?\d+(?:\.\d+)?))?\]")
+_LINEBREAK_RE = re.compile(r"[ 	]*\[줄바꿈\][ 	]*")
+_SPACING_OPEN_RE = re.compile(r"\[자간:(-?\d+(?:\.\d+)?)\]")     # [자간:-2] = 글자 사이 -2%
+_CLOSE_SPACE_RE = re.compile(r"((?:</b>|</u>|</span>|</font>)+(?:<(?:b|u|span|font)[^>]*>)*) ")   # 꾸밈 경계 바로 뒤 빈칸
+_SIZE_OPEN_RE = re.compile(r"\[크기:(\d+(?:\.\d+)?)\]")
+# 문단 전체가 [크기:N]…[/크기]이면 그 문단을 N pt로(들여쓰기·줄 간격도 그 크기로 맞춘다)
+_PARA_SIZE_RE = re.compile(r"^( *)\[크기:(\d+(?:\.\d+)?)\](.*)\[/크기\]\s*$")
+_CELL_OPT_RE = re.compile(r"^\[(배경:#?[0-9A-Fa-f]{6}|선없음|폭:\d+|표글자:\d+)\]\s*")
+
+
+def decorate(text_html: str) -> str:
+    """[굵게]…[/굵게] 같은 꾸밈 표시를 HTML로 바꾼다(escape한 뒤에)."""
+    # [줄바꿈] = 문단 안에서 여기서 줄을 넘긴다(한글 Shift+Enter). 앞뒤 빈칸은 버린다.
+    text_html = _LINEBREAK_RE.sub("<br>", text_html)
+    for name, (a, b) in _DECO.items():
+        text_html = text_html.replace(f"[{name}]", a).replace(f"[/{name}]", b)
+    text_html = _SIZE_OPEN_RE.sub(lambda m: f'<span style="font-size:{m.group(1)}pt;">', text_html)
+    text_html = _SPACING_OPEN_RE.sub(lambda m: f'<span style="letter-spacing:{float(m.group(1)) / 100:g}em;">', text_html)
+    text_html = text_html.replace("[/크기]", "</span>").replace("[/자간]", "</span>")
+    # 꾸밈이 끝난 바로 뒤의 빈칸은 웹한글이 지운다('까지 관리소에' → '까지관리소에') → &nbsp;로 남긴다
+    return _CLOSE_SPACE_RE.sub(lambda m: m.group(1) + "&nbsp;", text_html)
+
+
+def balance_parts(parts: list[str]) -> list[str]:
+    """칸 안 줄(<br>)마다 따로 문단이 되므로, 여러 줄에 걸친 [굵게]…[/굵게]를 줄마다 열고 닫는다."""
+    out, open_ = [], []          # open_: (이름, 여는 표시 그대로)
+    for x in parts:
+        pre = "".join(t for _n, t in open_)
+        for m in _TAG_RE.finditer(x):
+            name = m.group(2)
+            if m.group(1):
+                for i in range(len(open_) - 1, -1, -1):
+                    if open_[i][0] == name:
+                        del open_[i]
+                        break
+            else:
+                open_.append((name, m.group(0)))
+        lead = len(x) - len(x.lstrip(" "))
+        out.append(x[:lead] + pre + x[lead:] + "".join(f"[/{n}]" for n, _t in reversed(open_)))
+    return out
+
+
+def plain(text: str) -> str:
+    """꾸밈 표시와 칸 옵션을 뺀 글자(너비 계산·글 미리보기용)."""
+    return _DECO_RE.sub("", cell_options(text)[0])
+
+
+def cell_options(cell: str) -> tuple[str, dict]:
+    """칸 맨 앞 [배경:#FFF2CC] [선없음]을 떼어 (나머지, {'bg': '#FFF2CC', 'noline': True})."""
+    opts = {}
+    while True:
+        m = _CELL_OPT_RE.match(cell)
+        if not m:
+            return cell, opts
+        v = m.group(1)
+        if v == "선없음":
+            opts["noline"] = True
+        elif v.startswith("폭:"):
+            opts["w"] = int(v[2:])
+        elif v.startswith("표글자:"):
+            opts["pt"] = int(v[4:])
+        else:
+            opts["bg"] = "#" + v.split(":")[1].lstrip("#").upper()
+        cell = cell[m.end():]
+
+
 def _line_html(line: str, force: bool = False) -> str:
     """들여쓰기와 중간의 연속 공백('붙임  1.')을 &nbsp;로 바꿔 살린다. 중요한 날짜는 빨간 글씨."""
     stripped = line.lstrip(" ")
     inner = re.sub(r" {2,}", lambda m: " " + "&nbsp;" * (len(m.group(0)) - 1),
-                   emphasize(escape(stripped), force))
-    return "&nbsp;" * (len(line) - len(stripped)) + inner
+                   emphasize(escape(stripped, quote=False), force))
+    return "&nbsp;" * (len(line) - len(stripped)) + decorate(inner)
 
 
 _PIPE_OUTSIDE_RE = re.compile(r"\|(?![^{}]*\})")    # 빈칸 {날짜:일|공문} 안의 '|'는 칸 구분이 아니다
@@ -862,8 +988,11 @@ def _table(lines: list[str], hwp: bool = False, no: int = 1) -> str:
             continue
         rows.append(_split_row(ln))
     ncol = max(len(r) for r in rows)
-    for r in rows:
+    opts = [[cell_options(c)[1] for c in r] for r in rows]
+    rows = [[cell_options(c)[0] for c in r] for r in rows]
+    for r, o in zip(rows, opts):
         r += [""] * (ncol - len(r))
+        o += [{}] * (ncol - len(o))
 
     # 글자 크기: 표 하나는 한 크기(굴림)로 통일한다. TABLE_PT부터 1pt씩 줄여 가며
     # 합치지 않은 칸의 글자가 줄바꿈 없이 본문 폭에 들어가는 가장 큰 크기를 고른다.
@@ -875,7 +1004,7 @@ def _table(lines: list[str], hwp: bool = False, no: int = 1) -> str:
             for c, cell in enumerate(r):
                 if cell in ("^", "<") or (c + 1 < ncol and r[c + 1] == "<"):   # 합친 칸은 빼고
                     continue
-                parts = cell.split("<br>")
+                parts = plain(cell).split("<br>")
                 bold = 1.08 if ri < header_rows else 1.0
                 longest = max((_width_pt(x.strip(), pt) * bold for x in parts), default=0)
                 short = max(len(x.strip()) for x in parts) <= 10    # 숫자·짧은 이름은 한 줄로 둔다
@@ -883,9 +1012,11 @@ def _table(lines: list[str], hwp: bool = False, no: int = 1) -> str:
                 w[c] = max(w[c], min(longest, cap))
         return [x + CELL_PAD_PT for x in w]
 
-    pt = TABLE_PT
-    while pt > TABLE_MIN_PT and sum(need(pt, True)) > BODY_WIDTH_PT:
+    fixed_pt = [x["pt"] for o in opts for x in o if x.get("pt")]
+    pt = fixed_pt[0] if fixed_pt else TABLE_PT          # [표글자:N]이면 그 크기 그대로(원본 공문 모양)
+    while not fixed_pt and pt > TABLE_MIN_PT and sum(need(pt, True)) > BODY_WIDTH_PT:
         pt -= 1
+    sized = any("[크기:" in c for r in rows for c in r)  # 칸마다 크기를 정한 표는 웹한글에서 크기를 덮어쓰지 않는다
     hard, soft = need(pt, True), need(pt, False)
     if sum(soft) <= BODY_WIDTH_PT or sum(hard) >= BODY_WIDTH_PT:
         base = soft if sum(soft) <= BODY_WIDTH_PT else hard
@@ -895,7 +1026,18 @@ def _table(lines: list[str], hwp: bool = False, no: int = 1) -> str:
         room = BODY_WIDTH_PT - sum(hard)
         widths = [round(h + room * e / sum(extra)) for h, e in zip(hard, extra)]
 
-    out = [f'<table align="center" border="1" cellspacing="0" cellpadding="4" '
+    fixed = {}       # [폭:N]으로 정한 열 너비(pt). 나머지 열은 남는 폭을 비율대로 나눈다
+    for o in opts:
+        for c, x in enumerate(o):
+            if x.get("w"):
+                fixed[c] = x["w"]
+    if fixed:
+        free = [c for c in range(ncol) if c not in fixed]
+        room = max(BODY_WIDTH_PT - sum(fixed.values()), 0)
+        tot = sum(widths[c] for c in free) or 1
+        widths = [fixed[c] if c in fixed else round(room * widths[c] / tot) for c in range(ncol)]
+    frame = 0 if any(x.get("noline") for o in opts for x in o) else 1   # 테두리 없는 칸이 있으면 바깥 선은 칸 선으로만
+    out = [f'<table align="center" border="{frame}" cellspacing="0" cellpadding="4" '
            f'width="{sum(widths)}pt" style="border-collapse:collapse;margin:0 auto;'
            f'width:{sum(widths)}pt;">']
     f = _font(pt)
@@ -922,32 +1064,37 @@ def _table(lines: list[str], hwp: bool = False, no: int = 1) -> str:
             rowspan = 1
             while ri + rowspan < len(rows) and rows[ri + rowspan][c] == "^":
                 rowspan += 1
-            parts = [x for x in cell.split("<br>")]
+            parts = [(f"[굵게]{x}[/굵게]" if head and x.strip() and "[굵게]" not in cell else x)
+                     for x in balance_parts(cell.split("<br>"))]
             hot = not head and any(k in hot_cols for k in range(c, c + colspan))
-            longest = max((len(x.strip()) for x in parts), default=0)
+            longest = max((len(plain(x).strip()) for x in parts), default=0)
             # 여러 칸을 합친 한 줄 제목(예: '2026년도 도시근로자 가구당 월평균 소득')도 가운데로
             align = ("center" if head or (longest <= 16 and len(parts) <= 3)
                      or (colspan > 1 and len(parts) == 1 and longest <= 30) else "left")
             w = sum(widths[c:c + colspan])
-            bg = 'bgcolor="#e8e8e8" ' if head else ""
-            bgs = "background:#e8e8e8;font-weight:bold;" if head else ""
+            o = opts[ri][c]
+            color = o.get("bg") or ("#e8e8e8" if head else "")
+            bg = f'bgcolor="{color}" ' if color else ""
+            bgs = (f"background:{color};" if color else "") + ("font-weight:bold;" if head else "")
+            line_css = "border:none;" if o.get("noline") else "border:1px solid #000;"
             span_attr = (f' colspan="{colspan}"' if colspan > 1 else "") + \
                         (f' rowspan="{rowspan}"' if rowspan > 1 else "")
             if align == "left":
                 # 왼쪽 정렬 칸은 줄마다 문단으로: 넘치는 줄이 □·*·- 기호 뒤 글자에 맞춰 바뀐다
-                body = "".join(_body_p(x, pt, CELL_LINE_HEIGHT, hwp, cell=True, force=hot) for x in parts)
+                body = "".join(_body_p(x, pt, _LAYOUT.get("cell_lh") or CELL_LINE_HEIGHT, hwp, cell=True, force=hot)
+                               for x in parts)
             else:
                 inner = "<br>".join(f'<span style="{f}"><font face="{FONT_FAMILY}">'
                                     f'{_line_html(x, hot) or "&nbsp;"}</font></span>' for x in parts)
                 body = f'<p align="{align}" style="text-align:{align};margin:0;{f}">{inner}</p>'
             if hwp and not marked:     # 첫 칸 앞에 표 글꼴 표식(apply_table_fonts가 지운다)
                 tag = f'<font face="{FONT_FAMILY}">'
-                body = body.replace(tag, tag + table_mark(no, pt), 1)
+                body = body.replace(tag, tag + table_mark(no, 0 if sized else pt), 1)
                 marked = True
             out.append(
                 f'<td{span_attr} align="{align}" valign="middle" width="{w}pt" {bg}'
                 f'style="width:{w}pt;text-align:{align};vertical-align:middle;'
-                f'border:1px solid #000;padding:3pt 3pt;{bgs}{f}">{body}</td>')
+                f'{line_css}padding:3pt 3pt;{bgs}{f}">{body}</td>')
         out.append("</tr>")
     out.append("</table>")
     return f'<div align="center" style="text-align:center;">{"".join(out)}</div>'
@@ -977,11 +1124,37 @@ def keep_dates_together(html: str) -> str:
 def to_html(body: str, hwp: bool = False, emph: bool = True) -> str:
     """채운 본문 텍스트를 HTML로 바꾼다. hwp=True면 웹한글에 넣을 HTML(여백 대신 para_mark 표식).
     emph=False면 중요한 날짜도 빨간 글씨로 쓰지 않는다(내부결재). 날짜는 한 줄에 들어가게 붙여 쓴다."""
+    if "[빨강]" in body:     # 원본 꾸밈을 직접 넣은 서식은 날짜를 저절로 빨갛게 하지 않는다
+        emph = False
     html = keep_dates_together(_to_html(body, hwp))
     return html if emph else _EMPH_WRAP_RE.sub(lambda m: m.group(1), html)
 
 
 def _to_html(body: str, hwp: bool = False) -> str:
+    """본문 맨 앞의 [줄간격:…] 같은 문단 모양 지시를 읽고 본문을 HTML로 바꾼다."""
+    lines = body.split(chr(10))
+    lay = {"justify": True}      # 본문은 기본 양쪽 정렬(오른쪽 공백 없이, 사용자 요청 2026-12-07). [정렬:왼쪽]이면 끈다
+    while lines and _LAYOUT_RE.match(lines[0].strip()):
+        k, v = _LAYOUT_RE.match(lines[0].strip()).groups()
+        v = v.strip().rstrip("%")
+        if k == "줄간격" and v.isdigit():
+            lay["lh"], lay["lh_hwp"] = f"{v}%", int(v)
+        elif k == "표줄간격" and v.isdigit():
+            lay["cell_lh"] = f"{v}%"
+        elif k == "줄나눔":
+            lay["char_break"] = v == "글자"
+        elif k == "정렬":
+            lay["justify"] = v == "양쪽"
+        lines.pop(0)
+    _LAYOUT.clear()
+    _LAYOUT.update(lay)
+    try:
+        return _to_html_body(chr(10).join(lines), hwp)
+    finally:
+        _LAYOUT.clear()
+
+
+def _to_html_body(body: str, hwp: bool = False) -> str:
     html, table = [], []
     n_table = 0
     attach = None      # (칸 수, 실제 너비) — 바로 위 '붙임  '
@@ -1013,8 +1186,14 @@ def _to_html(body: str, hwp: bool = False) -> str:
         if hwp and lead_w is not None:
             html.append(_p(TAB_MARK + _line_html(line.strip()), "left"))
             continue
-        html.append(_body_p(line, hwp=hwp, lead_w=lead_w) if line.strip() else _BLANK)
-    while html and html[-1] == _BLANK:
+        m = _PARA_SIZE_RE.match(line) if line.strip() else None
+        if m and "[크기:" not in m.group(3):
+            size = float(m.group(2))
+            html.append(_body_p(m.group(1) + m.group(3), pt=size, hwp=hwp, lead_w=lead_w))
+            continue
+        blank = _p("&nbsp;", "left", lh=_LAYOUT["lh"]) if _LAYOUT.get("lh") else _BLANK
+        html.append(_body_p(line, hwp=hwp, lead_w=lead_w) if line.strip() else blank)
+    while html and html[-1] in (_BLANK, _p("&nbsp;", "left", lh=_LAYOUT.get("lh") or LINE_HEIGHT)):
         html.pop()
     return "".join(html)
 
@@ -1023,12 +1202,14 @@ def to_preview_text(body: str) -> str:
     """화면 미리보기용: 표 표시(| ^ < <br> |---|)를 읽기 쉬운 글로 바꾼다."""
     out = []
     for line in body.split("\n"):
+        if _LAYOUT_RE.match(line.strip()):
+            continue
         if not line.strip().startswith("|"):
-            out.append(line)
+            out.append(_DECO_RE.sub("", line))
             continue
         if _is_sep(line):
             continue
-        cells = [("" if c in ("^", "<") else c.replace("<br>", " ")) for c in _split_row(line)]
+        cells = [("" if c in ("^", "<") else plain(c).replace("<br>", " ")) for c in _split_row(line)]
         out.append("    ▏" + "  │  ".join(cells))
     return "\n".join(out)
 
@@ -1039,7 +1220,7 @@ def preview_html(title: str, receiver: str, body_html: str) -> str:
     return (f'<!doctype html><html lang="ko"><head><meta charset="utf-8">'
             f'<title>{escape(title)}</title></head>'
             f'<body style="background:#eee;margin:0;padding:24px;">'
-            f'<div style="background:#fff;width:520pt;margin:0 auto;padding:40pt 36pt;'
+            f'<div style="background:#fff;width:493pt;margin:0 auto;padding:40pt 51pt;'
             f'box-shadow:0 1px 4px rgba(0,0,0,.2);">'
             f'<p style="{f}margin:0 0 4pt;">수신자 : {escape(receiver)}</p>'
             f'<p style="{f}margin:0 0 4pt;">(경유)</p>'

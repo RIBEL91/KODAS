@@ -167,10 +167,11 @@ def test_options_header_and_folder(tmp_path):
     folder = paths.template_dir()
     t08 = next(x for x in dtpl.load_all(folder)[0] if x.file_name.startswith("08_"))
     opts, errors = dtpl.load_all(os.path.join(folder, dtpl.OPTION_DIR))
-    assert not errors and len(t08.options) == 5 and len(opts) == 7
+    assert not errors and len(t08.options) == 5 and len(opts) == 10
     t32 = next(x for x in dtpl.load_all(folder)[0] if x.file_name.startswith("32_"))
     t36 = next(x for x in dtpl.load_all(folder)[0] if x.file_name.startswith("36_"))
-    assert sorted(t08.options + t32.options + t36.options) == [x.file_name for x in opts]   # 모든 선택안이 쓰인다
+    t14 = next(x for x in dtpl.load_all(folder)[0] if x.file_name.startswith("14_"))   # 해지 통보(2안)
+    assert sorted(t08.options + t32.options + t36.options + t14.options) == [x.file_name for x in opts]   # 모든 선택안이 쓰인다
     assert t32.none_label == "소명대상 없음" and t08.none_label == "소명대상 없음"
     assert dtpl.parse(dtpl.dump(t32), t32.path).none_label == "소명대상 없음"
     assert dtpl.add_title_note("주택소유 심사 결과(26년 10월 입주자정기, 40차)", "소명대상 없음") == \
@@ -277,6 +278,22 @@ def test_choice_from_complex_types():
         dtpl.set_complex(old)
 
 
+def test_contract_notice_types_come_from_complex():
+    """33번 국민임대 계약체결 안내: 형별은 단지기본정보 평형에서만(초기화하면 없음), 같은 형은 하나로."""
+    old = dict(dtpl.COMPLEX)
+    try:
+        t = next(x for x in dtpl.load_all(paths.template_dir())[0] if x.file_name.startswith("33_"))
+        dtpl.set_complex({})
+        assert t.input_options()["형별"] == []
+        dtpl.set_complex({"평형1": "36.67", "평형2": "59.59", "평형3": "59.76"})
+        assert t.input_options()["형별"] == ["36", "59"]
+        v = {"입력:형별": "36, 59"}
+        assert "(36, 59형)" in dtpl.fill(t.title, v, {})
+        assert "| 36 |" in dtpl.fill(t.body, v, {}) and "| 59 |" in dtpl.fill(t.body, v, {})
+    finally:
+        dtpl.set_complex(old)
+
+
 def test_recruit_notice_template():
     """35번 국민임대 예비입주자 모집 공고: 형별은 단지기본정보 평형에서 고른다."""
     t = next(x for x in dtpl.load_all(paths.template_dir())[0] if x.file_name.startswith("35_"))
@@ -350,3 +367,82 @@ def test_mask_name_and_header():
     assert t.masks == ["이름", "양도인"] and "가림: 이름, 양도인" in dtpl.dump(t)
     v = dtpl.masked_values(t, {"이름": "오영철", "입력:양도인": "김영희", "입력:차수": "23"})
     assert dtpl.fill(t.body, v, {}) == "오ㅇ철 김ㅇ희 23"
+
+
+def test_picker_numbers_match_write_title():
+    import landing
+    ts, _ = dtpl.load_all(os.path.join(os.path.dirname(__file__), "..", "서식"))
+    items = [(i, t) for i, t in enumerate(ts) if t.area == "임대"]
+    nos = landing.display_numbers(items)
+    by = {t.file_name: landing.numbered_label(nos[i], t) for i, t in items}
+    assert by["05_갱신계약 사전서류 제출 안내(영구임대)"] == "01. 갱신계약 사전서류 제출 안내(영구임대)"
+    assert by["34_갱신계약 완료 보고"] == "06. 갱신계약 완료 보고"
+    assert by["18_갱신계약 체결 촉구안내"] == "07. 갱신계약 체결 촉구안내"
+
+
+def test_explain_notices_hidden_on_08():
+    t = dtpl.load(os.path.join(os.path.dirname(__file__), "..", "서식", "08_입주자격심사 결과 및 소명 안내.txt"))
+    assert t.options_hidden and t.options          # 선택안은 그대로 두고 화면에서만 가린다
+    assert dtpl.parse(dtpl.dump(t), t.path).options_hidden
+
+
+def test_decoration_markup():
+    """[굵게]·[밑줄]·[빨강]과 표 칸 [배경:…]·[선없음]·[폭:N] — 원본 공문 모양 그대로 옮기기."""
+    import doc_template as d
+    body = ("기한 2026. 12. 24.(목)까지 [굵게][밑줄]꼭[/밑줄][/굵게] ([빨강]불가[/빨강])\n"
+            "| [배경:#FFFFCC][폭:60]구분 | 내용 |\n| 가 | [굵게]첫 줄<br>둘째 줄[/굵게] |\n"
+            "| [선없음]⇒ | x |")
+    h = d.to_html(body)
+    assert "[굵게]" not in h and "[배경" not in h and "[폭" not in h
+    assert '<b style="font-weight:bold;">' in h and "<u " in h and 'bgcolor="#FFFFCC"' in h
+    assert 'width="60pt"' in h and "border:none;" in h and 'border="0"' in h
+    assert "2026.12.24.(목)까지</font>" not in h          # [빨강]을 쓴 서식은 날짜를 저절로 빨갛게 하지 않는다
+    assert h.count("<b ") == h.count("</b>")            # 여러 줄 칸도 줄마다 열고 닫는다
+    assert "[굵게]" not in d.to_preview_text(body) and "[배경" not in d.to_preview_text(body)
+
+
+def test_template05_is_original_notice_form():
+    import doc_template as d
+    t = d.load(os.path.join(os.path.dirname(__file__), "..", "서식", "05_갱신계약 사전서류 제출 안내(영구임대).txt"))
+    names = [n for n, _ in t.date_fields()]
+    assert {"대상자확정월", "체결안내월", "만료일", "안내문시행일", "제출기한"} <= set(names)
+    assert "갱신계약 체결절차 안내" in t.body and "제출장소" in t.body
+
+
+def test_size_markup():
+    """[크기:N] 글자 크기, 문단 전체면 그 문단 크기, 표 [표글자:N]은 크기 고정(웹한글이 덮어쓰지 않게 표식 0)."""
+    import doc_template as d
+    body = ("[크기:10]※ 작은 글씨 문단[/크기]\n"
+            "| [표글자:10][크기:11]머리[/크기] | 칸 |\n| [크기:12][굵게]가<br>나[/굵게][/크기] | 다 |")
+    h = d.to_html(body)
+    assert "[크기" not in h and "font-size:10pt" in h and '<span style="font-size:11pt;">' in h
+    hh = d.to_html(body, hwp=True)
+    assert "【표:1:0】" in hh and hh.count("<span") == hh.count("</span>")
+    assert "[크기" not in d.to_preview_text(body)
+
+
+def test_layout_directives():
+    """[줄간격:130][표줄간격:115][줄나눔:글자] — 이 서식만 원본 공문 줄 위치로. 다른 서식 표식은 그대로."""
+    import doc_template as d
+    body = "[줄간격:130]\n[표줄간격:115]\n[줄나눔:글자]\n[정렬:양쪽]\n1. 가나다\n| 머리 | 칸 |\n| 가 | 아주 긴 칸 글자는 왼쪽으로 정렬되는 칸이 되도록 충분히 길게 씁니다 |"
+    hh = d.to_html(body, hwp=True)
+    assert "[줄간격" not in hh and "【문단:0:-1950:1:130】" in hh and ":1:115】" in hh
+    assert "line-height:130%" in d.to_html(body) and "[줄간격" not in d.to_preview_text(body)
+    assert "【문단:0:-1950】" in d.to_html("1. 가나다", hwp=True)      # 지시 없는 서식은 예전 그대로
+
+
+def test_webhangul_safe_text():
+    """웹한글이 지우던 것: &#x27;(작은따옴표), 꾸밈 경계 뒤 빈칸. [자간:-2]는 letter-spacing으로."""
+    import doc_template as d
+    h = d.to_html("기간 '26.12.7.~12.24. [굵게]까지[/굵게] 관리소에 [자간:-2]좁게[/자간] 끝", hwp=True)
+    assert "&#x27;" not in h and "'26.12.7." in h
+    assert "</b>&nbsp;관리소에" in h and "</span>&nbsp;끝" in h
+    assert 'letter-spacing:-0.02em' in h and "[자간" not in h
+    assert "[자간" not in d.to_preview_text("[자간:-1]가[/자간]")
+
+
+def test_forced_line_break():
+    import doc_template as d
+    h = d.to_html("가 나 [줄바꿈]다[/자간] [줄바꿈][굵게]라[/굵게]", hwp=True)
+    assert "나<br>다" in h and "</span><br><b" in h and "[줄바꿈]" not in h
+    assert d.to_preview_text("가 나 [줄바꿈]다") == "가 나 다"

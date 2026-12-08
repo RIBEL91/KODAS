@@ -77,14 +77,23 @@ def _click(driver, css: str, timeout=15):
     return el
 
 
-def _accept_alert(driver) -> str:
+def _accept_alert(driver, refuse: tuple | None = None) -> str:
+    """떠 있는 알림창을 [확인]한다. 글에 refuse(기본: ATTACH_REFUSE)의 말이 있으면 [취소]한다."""
+    refuse = ATTACH_REFUSE if refuse is None else refuse
     try:
         a = driver.switch_to.alert
         t = a.text
+        if any(w in re.sub(r"\s", "", t) for w in refuse):
+            a.dismiss()
+            return t.strip() + " → [취소]"
         a.accept()
         return t
     except Exception:
         return ""
+
+
+# 첨부를 올릴 때 '모든안에 적용하시겠습니까?'가 뜨면 적용하지 않는다(안마다 따로 붙인다, 사용자 요청 2026-12-02)
+ATTACH_REFUSE = ("모든안에적용",)
 
 
 def _find_window(driver, url_part: str) -> str | None:
@@ -798,9 +807,96 @@ def insert_body(driver, draft_handle: str, body_html: str, log, subcase: int = 0
         apply_table_fonts(driver, body_html, log)
         if fit_spacing:
             apply_fit_spacing(driver, log, target)
+        elif not CHAR_BREAK_MARK_RE.search(body_html):     # 어절 단위 문단: 빈칸이 벌어진 줄은 다음 줄 낱말을 올린다
+            apply_pull_up(driver, log, target)
     finally:
         driver.switch_to.default_content()
     return True
+
+
+# 빈칸 줄이기(양쪽 정렬·어절 단위): 다음 줄 첫 낱말이 조금 넘쳐 내려가면 그 줄의 빈칸이 크게 벌어진다.
+# 줄마다 자간을 1%씩(최대 PULL_MAX_PCT) 줄여 다음 줄 첫 낱말이 윗줄로 올라오면 그대로 두고, 안 올라오면 되돌린다.
+# (사용자가 줄을 드래그해 Shift+Alt+N으로 줄이던 일. 2026-12-07 요청 — '재계약 기준을 초과하여 / 갱신계약을')
+PULL_MAX_PCT = 8
+CHAR_BREAK_MARK_RE = re.compile(r"【문단:\d+:-?\d+:1:")     # 글자 단위 줄나눔 문단(05번)은 건드리지 않는다
+_JS_PULL_UP = r"""
+var h = window.HwpCtrl, field = arguments[0], maxStep = arguments[1] || 8;
+var out = {pulled: [], errs: []};
+var LANG = ['SpacingHangul', 'SpacingLatin', 'SpacingHanja', 'SpacingJapanese', 'SpacingOther', 'SpacingSymbol', 'SpacingUser'];
+function lineOf(p, i) { h.SetPos(0, p, i); var k = h.KeyIndicator(); return k.prnpageno * 10000 + k.line; }
+function chars(p, n) {
+  var c = [];
+  for (var i = 0; i < n; i++) {
+    var t = '';
+    try { h.SelectText(p, i, p, i + 1); t = String(h.GetTextFile('UNICODE', 'saveblock') || ''); } catch (e) {}
+    c.push(t.replace(/[\r\n]/g, ''));
+  }
+  try { h.Run('Cancel'); } catch (e) {}
+  return c;
+}
+function isGap(t) { return !t || /^\s+$/.test(t); }
+function spacing(p, a, b, delta) {
+  h.SelectText(p, a, p, b);
+  var act = h.CreateAction('CharShape'), s = act.CreateSet(); act.GetDefault(s);
+  try { s.RemoveItem('TextColor'); } catch (e) {}
+  for (var k = 0; k < LANG.length; k++) { var v = Number(s.Item(LANG[k])) || 0; s.SetItem(LANG[k], v + delta); }
+  act.Execute(s);
+  try { h.Run('Cancel'); } catch (e) {}
+}
+function lineStarts(p, n) {
+  var st = [0], prev = lineOf(p, 0);
+  for (var i = 1; i <= n; i++) { var l = lineOf(p, i); if (l !== prev) { st.push(i); prev = l; } }
+  return st;
+}
+try {
+  h.MoveToField(field, true, true, false); var s0 = h.GetPos();
+  h.MoveToField(field, true, false, false); var s1 = h.GetPos();
+  for (var p = s0.para; p <= s1.para; p++) {
+    h.SetPos(0, p, 99999); var n = h.GetPos().pos;
+    if (n < 20) continue;
+    var st0 = lineStarts(p, n);
+    if (st0.length < 2) continue;                 // 한 줄짜리 문단은 그대로
+    var c = chars(p, n), tried = {};
+    for (var guard = 0; guard < 40; guard++) {
+      var st = lineStarts(p, n), moved = false;
+      for (var j = 1; j < st.length; j++) {
+        var ls = st[j - 1], ns = st[j];
+        if (tried[ls]) continue;                   // 한 줄은 한 번만(다시 하면 섞인 자간을 읽어 되돌려 버린다)
+        tried[ls] = true;
+        var ws = ns; while (ws < n && isGap(c[ws])) ws++;
+        var we = ws; while (we < n && !isGap(c[we])) we++;
+        if (we <= ws || we >= n) continue;        // 다음 줄이 그 낱말뿐(문단 끝)이면 올리지 않는다
+        var lineNo = lineOf(p, ls), k = 0, ok = false;
+        while (k < maxStep) {
+          spacing(p, ls, ns, -1); k++;
+          if (lineOf(p, we - 1) === lineNo) { ok = true; break; }
+        }
+        if (ok) { out.pulled.push([c.slice(ws, we).join(''), -k]); moved = true; break; }
+        spacing(p, ls, ns, k);                     // 안 올라오면 되돌린다
+      }
+      if (!moved) break;
+    }
+  }
+  try { h.MovePos(2); } catch (e) {}
+} catch (e) { out.errs.push(String(e)); }
+return JSON.stringify(out);
+"""
+
+
+def apply_pull_up(driver, log, field: str) -> None:
+    """빈칸이 벌어진 줄: 자간을 줄여 다음 줄 첫 낱말을 윗줄로 올린다(못 올리면 되돌림)."""
+    try:
+        driver.set_script_timeout(180)
+        res = json.loads(driver.execute_script(_JS_PULL_UP, field, PULL_MAX_PCT) or "{}")
+    except Exception as ex:
+        res = {"errs": [str(ex).splitlines()[0][:120]]}
+    if res.get("errs"):
+        log(f"⚠️ 빈칸 줄이기를 하지 못했습니다 {res['errs']}. 빈칸이 큰 줄은 Shift+Alt+N으로 줄여 주세요.")
+        return
+    pulled = res.get("pulled", [])
+    if pulled:
+        log(f"✅ 빈칸 줄이기 {len(pulled)}곳(다음 줄 낱말을 윗줄로): "
+            + ", ".join(f"'{w}' {p:+d}%" for w, p in pulled))
 
 
 # 자간으로 줄 맞추기: 웹한글은 '글자' 단위로 줄을 나눠 '관리비예 / 치금'처럼 낱말 가운데서 끊는다.
@@ -929,7 +1025,7 @@ _JS_PARA_MARKS = r"""
 var h = window.HwpCtrl, marks = arguments[0], out = {per: {}, errs: []};
 function pos() { try { return JSON.stringify(h.GetSelectedPos ? h.GetSelectedPos() : h.GetPos()); } catch (e) { return ''; } }
 for (var k = 0; k < marks.length; k++) {
-  var mk = marks[k][0], left = marks[k][1], ind = marks[k][2], n = 0, last = null;
+  var mk = marks[k][0], left = marks[k][1], ind = marks[k][2], brk = marks[k][3] || 0, lsp = marks[k][4] || 0, n = 0, last = null;
   try {
     h.MovePos(2);                                   // 문서 처음부터 앞으로 찾는다
     for (var i = 0; i < 400; i++) {
@@ -940,10 +1036,22 @@ for (var k = 0; k < marks.length; k++) {
       var p = pos();
       if (p && p === last) break;                   // 더 찾지 못하고 같은 자리에 머문다
       last = p;
+      // 찾은 글자가 정말 이 표식인지 확인한다. (찾기가 실패해도 참을 돌려주면 커서가 문서 첫 문단에 있어
+      // 엉뚱한 문단에 문단 모양을 주었다 — '※' 내어쓰기가 '1.'에, '□' 들여쓰기가 '3.'에 들어간 사례)
+      var sel = '';
+      try { sel = String(h.GetTextFile('UNICODE', 'saveblock') || ''); } catch (e) { sel = ''; }
+      if (sel.indexOf(mk) < 0) { out.errs.push(mk + ' 찾은 글자 다름'); break; }
       var a = h.CreateAction('ParagraphShape'), s = a.CreateSet(); a.GetDefault(s);
       s.SetItem('LeftMargin', left); s.SetItem('Indentation', ind);
-      s.SetItem('BreakNonLatinWord', 0);            // 줄 나눔 기준 한글 단위: 0 어절(위하/여 방지), 1 글자
+      if (lsp > 0) { s.SetItem('LineSpacingType', 0); s.SetItem('LineSpacing', lsp); }   // 줄 간격 %(원본 공문 모양)
+      s.SetItem('BreakNonLatinWord', brk);            // 줄 나눔 기준 한글 단위: 0 어절(위하/여 방지), 1 글자
+      // 최소 공백: 다음 단어가 조금 넘치면 그 줄의 빈칸을 줄여 윗줄로 올린다(양쪽 정렬에서 빈칸이 벌어지지 않게).
+      // 사용자가 줄을 드래그해 Shift+Alt+N으로 줄이던 일을 한글이 줄마다 알아서 한다.
+      if (!brk) { try { s.SetItem('Condense', 75); } catch (e) {} }   // 75 = 한글 최대(빈칸을 1/4까지 줄여 다음 단어를 올림)
       a.Execute(s);
+      // 표식을 바로 지운다 — 같은 표식을 다시 찾거나 다음 표식이 이 문단을 다시 건드리지 않게
+      try { h.Run('Delete'); } catch (e) {}
+      try { h.Run('Cancel'); } catch (e) {}
       n++;
     }
   } catch (e) { out.errs.push(mk + ' ' + e); }
@@ -962,7 +1070,7 @@ def apply_para_marks(driver, body_html: str, log) -> None:
     if not counts:
         return
     # [문단 모양]의 여백 값은 1pt = 200 (표식은 1pt = 100이라 2배로 넘긴다)
-    marks = [[mk, int(m.group(1)) * 2, int(m.group(2)) * 2]
+    marks = [[mk, int(m.group(1)) * 2, int(m.group(2)) * 2, int(m.group(3) or 0), int(m.group(4) or 0)]
              for mk in counts for m in [dtpl.PARA_MARK_RE.fullmatch(mk)]]
     try:
         res = json.loads(driver.execute_script(_JS_PARA_MARKS, marks) or "{}")
@@ -970,7 +1078,7 @@ def apply_para_marks(driver, body_html: str, log) -> None:
         res = {"per": {}, "errs": [str(ex)]}
     per = res.get("per", {})
     short = 0
-    for mk, left, _ind in marks:
+    for mk, left, _ind, _brk, _lsp in marks:
         ok = per.get(mk, 0) >= counts[mk] and not res.get("errs")
         # 빈칸 하나 = 반각(6.5pt). 1pt = 100 HWPUNIT
         fallback = "" if ok else " " * round(left / 650)
@@ -1002,10 +1110,12 @@ for (var k = 0; k < marks.length; k++) {
     h.Run('TableCellBlock'); h.Run('TableCellBlockExtend'); h.Run('TableCellBlockExtend');
     var a = h.CreateAction('CharShape'), s = a.CreateSet(); a.GetDefault(s);
     try { s.RemoveItem('TextColor'); } catch (e) {}  // 칸마다 글자 색(빨간 날짜)은 그대로 둔다
+    var KEEP = ['Bold', 'Italic', 'UnderlineType', 'UnderlineShape', 'UnderlineColor'];
+    for (var j = 0; j < KEEP.length; j++) { try { s.RemoveItem(KEEP[j]); } catch (e) {} }  // 굵게·밑줄도 칸마다 그대로
     for (var i = 0; i < FACES.length; i++) {
       s.SetItem('FaceName' + FACES[i], face); s.SetItem('FontType' + FACES[i], 1);
     }
-    s.SetItem('Height', pt * 100);
+    if (pt > 0) { s.SetItem('Height', pt * 100); } else { try { s.RemoveItem('Height'); } catch (e) {} }  // 0: 칸마다 정한 크기 그대로
     a.Execute(s);
     h.Run('Cancel');
     out.ok++;
@@ -1342,9 +1452,102 @@ class DraftPart:
     doc_links: list = field(default_factory=list)   # 본문에 넣을 관련 문서 링크(본문의 각 표식 자리)
     external_receiver: bool = False   # 수신자를 외부유통문서 트리에서 찾아 넣는다
     fit_spacing: bool = False   # [올바른 문서 만들기]: 낱말이 끊긴 줄의 자간을 맞춘다
+    attachments: list = field(default_factory=list)  # 이 안에 [첨부]로 올릴 파일 경로들
 
 
 TAB_LI = "#tabHead li"
+
+
+ATTACH_DLG = "nfileattachdlg"        # 툴바 [첨부]가 여는 '파일첨부' 창 주소
+
+
+def _attach_count(driver) -> int:
+    try:
+        return int(driver.execute_script(
+            "var e=document.getElementById('totalFileCount');return e?parseInt(e.innerText||'0',10)||0:-1;"))
+    except Exception:
+        return -1
+
+
+def _select_attach_tab(driver, subcase: int, timeout: float = 15) -> bool:
+    """'파일첨부' 창 위쪽의 안 탭(NFileAttachTab)에서 subcase(0=1안) 탭을 고른다. 고르지 않으면 1안에 붙는다."""
+    js = ("var t=window.NFileAttachTab;if(!t||!(t.size>arguments[0]))return -1;"
+          "t.changeEventTab(arguments[0],true,true);return t.getSelect();")
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            if driver.execute_script(js, subcase) == subcase:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def attach_files(driver, draft: str, paths: list[str], log, timeout: float = 90, subcase: int = 0) -> list[str]:
+    """기안창 툴바 [첨부] → '파일첨부' 창 [첨부추가]로 파일을 올리고 [확인]으로 닫는다(사람이 하는 순서 그대로).
+    [첨부추가]는 숨은 파일 칸 #attachFileObj를 누르므로 그 칸에 파일 경로를 넣는다.
+    '총파일 개수'가 늘면 올라간 것으로 본다. 못 올린 파일 경로들을 돌려준다."""
+    from selenium.webdriver.common.by import By
+    driver.switch_to.window(draft)
+    driver.switch_to.default_content()
+    before = set(driver.window_handles)
+    try:
+        _click(driver, "#nbutton_BtnAttach-button")
+        dlg = _switch_new_window(driver, before, title_part="파일첨부", url_part=ATTACH_DLG, timeout=20)
+        _wait(driver, lambda d: d.find_elements(By.ID, "attachFileObj"), 20, "[첨부추가] 파일 칸을 찾지 못했습니다.")
+        if subcase and not _select_attach_tab(driver, subcase):
+            raise DraftError(f"파일첨부 창에서 {subcase + 1}안 탭을 고르지 못했습니다.")
+        if subcase:
+            log(f"  파일첨부: {subcase + 1}안 탭 선택")
+    except Exception as ex:
+        log(f"⚠️ [첨부] 창을 열지 못했습니다: {str(ex).splitlines()[0][:80]}")
+        try:                       # 열린 채 남은 파일첨부 창은 닫는다(엉뚱한 안에 붙지 않게)
+            for h in set(driver.window_handles) - before:
+                driver.switch_to.window(h)
+                driver.close()
+        except Exception:
+            pass
+        driver.switch_to.window(draft)
+        return list(paths)
+    failed = []
+    for path in paths:
+        name = os.path.basename(path)
+        try:
+            driver.switch_to.window(dlg)
+            n0 = _attach_count(driver)
+            driver.find_element(By.ID, "attachFileObj").send_keys(os.path.abspath(path))
+            end = time.time() + timeout
+            while time.time() < end:
+                msg = _accept_alert(driver)
+                if msg:
+                    log(f"  첨부 메시지: {msg}")
+                if _attach_count(driver) > max(n0, 0):
+                    log(f"✅ 첨부추가: {name}")
+                    break
+                time.sleep(0.5)
+            else:
+                raise DraftError("파일첨부 창의 '총파일 개수'가 늘지 않았습니다.")
+        except Exception as ex:
+            log(f"⚠️ 첨부 자동 올리기 실패({name}): {str(ex).splitlines()[0][:80]}")
+            failed.append(path)
+    # [확인]으로 창을 닫아 기안에 붙인다
+    try:
+        driver.switch_to.window(dlg)
+        _click(driver, "#nbutton_BtnOK-button")
+        end = time.time() + 20
+        while time.time() < end and dlg in driver.window_handles:
+            msg = _accept_alert(driver)
+            if msg:
+                log(f"  첨부 메시지: {msg}")
+            time.sleep(0.4)
+        if dlg in driver.window_handles:
+            log("⚠️ 파일첨부 창이 닫히지 않았습니다. [확인]을 직접 눌러 주세요.")
+    except Exception as ex:
+        log(f"⚠️ 파일첨부 창 [확인] 실패: {str(ex).splitlines()[0][:80]}")
+    driver.switch_to.window(draft)
+    driver.switch_to.default_content()
+    return failed
 
 
 def add_subcase(driver, draft: str, log) -> int:
@@ -1385,6 +1588,7 @@ def create_drafts(driver, parts: list[DraftPart], log=print, notify=None, passwo
     돌려주는 값은 사용자가 마저 할 일 목록. password: 문서링크로 보안문서를 열 때 넣을 홈넷 비밀번호.
     """
     todo: list[str] = []
+    attached = False
     draft = open_form(driver, log)
     for i, part in enumerate(parts):
         name = f"{i + 1}안 " if len(parts) > 1 else ""
@@ -1412,7 +1616,13 @@ def create_drafts(driver, parts: list[DraftPart], log=print, notify=None, passwo
                            f"'{link.search}' 검색 → '{' + '.join(link.title_has)}'")
                     todo.append(f"{name}문서링크: 본문의 '{link.fallback}'을 선택하고 [문서링크]에서 "
                                 f"{how} 문서 [추가]")
-    todo.append("붙임 파일이 있으면 [첨부]로 올리기")
+        if part.attachments:      # 본문을 넣은 뒤, 이 안이 보이는 동안 오른쪽 '첨부파일'에 올린다
+            left = attach_files(driver, draft, part.attachments, log, subcase=i)   # 그 안 탭에, '모든안에 적용?'은 [취소]
+            attached = attached or len(left) < len(part.attachments)
+            for p in left:
+                todo.append(f"{name}첨부: [첨부]→[추가]로 '{os.path.basename(p)}' 올리기 (파일 위치: {os.path.dirname(p)})")
+    todo.append("붙임 파일이 있으면 [첨부]로 올리기" if not attached else
+                "첨부파일 목록에서 붙임 파일 이름·순서 확인")
     todo.append("내용을 확인한 뒤 [결재올림](상신)은 직접 누르기")
     return todo
 

@@ -346,7 +346,7 @@ def all_board_paths() -> list[tuple[str, str]]:
 
 
 def month_due(today: dt.date | None = None) -> list[dict]:
-    """[홈 → 이달 작성해야 할 문서]: 기한을 넣은 것 중 아직 안 끝낸 이번 달(지난 일반 업무 포함) 일.
+    """[홈 → 이달의 업무]: 기한을 넣은 것 중 아직 안 끝낸 이번 달(지난 일반 업무 포함) 일.
     [{"title", "date", "urgency", "task", "board"}] 기한 빠른 순."""
     today = today or dt.date.today()
     last = dt.date(today.year, today.month, calendar.monthrange(today.year, today.month)[1])

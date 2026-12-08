@@ -3,7 +3,8 @@
 - 위쪽 ◀ ▶로 보는 달을 바꾼다. 매월 항목은 그 달 체크, 분기별·정해진 달 항목은 그 해 체크를 보여 준다.
 - 이름의 {월+3} 같은 달 글자는 보는 달에 따라 바뀐다(11월에 '소명안내(2월)' → 12월엔 '(3월)').
 - 묶음: 이번 달(일반·매월) / 분기별 / 정해진 달.
-- 줄 오른쪽 ▲▼로 순번(같은 묶음 안 차례)을 바꾸고, ✕로 지운다. 이름을 두 번 누르면 이름을 고친다.
+- 줄 오른쪽 ▲▼로, 또는 줄 왼쪽 ⠿를 마우스로 끌어 놓아 순번(같은 묶음 안 차례)을 바꾸고, ✕로 지운다.
+  줄의 ✏ 이름(마우스를 올리면 보임)으로 이름을 고친다.
 - 체크·추가·삭제·순번은 곧바로 저장된다(work_schedule).
 - ScheduleBoard는 [임대업무 일정표](창)와 [나의 공문 작성](본문 화면) 둘 다 쓴다.
   나의 공문은 줄마다 서식('tpl')이 있어 [✎ 작성]으로 그 서식을 바로 연다.
@@ -71,10 +72,9 @@ class ScheduleBoard(tk.Frame):
         self.sum_lbl = ttk.Label(nav, foreground=ui_kit.SUB)
         self.sum_lbl.pack(side="right")
 
-        tips = ("체크하면 완료할지 묻고 저장합니다 · 📅 기한 넣기(7일 전 노랑·3일 전 주황·지나면 빨강) · "
-                "이름을 두 번 누르면 이름 고치기 · ▲▼ 순번 · ✕ 지우기")
+        tips = "체크 = 완료  ·  줄에 마우스를 올리면 ⠿ 옮기기 · ✏ 이름 바꾸기 · 📅 기한 · ✕ 지우기"
         if on_open:
-            tips = "✎ 작성: 그 공문 쓰기 · " + tips
+            tips = "✎ 작성 = 그 공문 쓰기  ·  " + tips
         ttk.Label(self, text=tips, foreground=ui_kit.SUB, padding=(16, 0, 16, 6), wraplength=int(900 * k),
                   justify="left").pack(fill="x")
 
@@ -132,6 +132,7 @@ class ScheduleBoard(tk.Frame):
         for w in self.body.winfo_children():
             w.destroy()
         self.due_links, self.open_links, self.checks = [], [], []
+        self.row_widgets = []          # (업무, 묶음 kinds, 줄 Frame) — 끌어 옮기기에 쓴다
         todo = done = 0
         for t in self.tasks:
             key = ws.current_slot(t, self.year, self.month)
@@ -143,18 +144,19 @@ class ScheduleBoard(tk.Frame):
         self.sum_lbl.config(text=f"이번 달 할 일 {todo} · 끝냄 {done}")
         for n, (name, kinds) in enumerate(self.sections):
             items = [t for t in self.tasks if t["kind"] in kinds]
-            head = tk.Frame(self.body, background=ui_kit.PRIMARY_SOFT)
-            head.pack(fill="x", pady=(10, 2))
-            label = f"■ {name} ({self.month}월)" if n == 0 else f"■ {name}"
-            tk.Label(head, text=label, background=ui_kit.PRIMARY_SOFT, foreground=ui_kit.TEXT,
-                     font=(F, 11, "bold"), padx=8, pady=4).pack(side="left")
-            if n == 1:
-                q = (self.month - 1) // 3 + 1
-                tk.Label(head, text=f"{self.year}년 · 지금은 {q}분기", background=ui_kit.PRIMARY_SOFT,
-                         foreground=ui_kit.SUB, font=(F, 9)).pack(side="left")
-            elif n == 2:
-                tk.Label(head, text=f"{self.year}년", background=ui_kit.PRIMARY_SOFT,
-                         foreground=ui_kit.SUB, font=(F, 9)).pack(side="left")
+            hb = ui_kit.CARD
+            head = tk.Frame(self.body, background=hb)
+            head.pack(fill="x", padx=4, pady=(16 if n else 6, 0))
+            tk.Label(head, text=name, background=hb, foreground=ui_kit.TEXT,
+                     font=(F, 12, "bold"), padx=4, pady=2).pack(side="left")
+            sub = (f"{self.month}월" if n == 0 else
+                   f"{self.year}년 · 지금 {(self.month - 1) // 3 + 1}분기" if n == 1 else f"{self.year}년")
+            tk.Label(head, text=sub, background=hb, foreground=ui_kit.SUB, font=(F, 10)).pack(side="left", padx=4)
+            left = sum(1 for t in items if (k := ws.current_slot(t, self.year, self.month)) is not None
+                       and not ws.is_done(t, k))
+            tk.Label(head, text=f"남은 {left} / {len(items)}", background=hb, foreground=ui_kit.MUTED,
+                     font=(F, 9)).pack(side="right", padx=6)
+            tk.Frame(self.body, background=ui_kit.PRIMARY, height=2).pack(fill="x", padx=4, pady=(2, 4))
             shown = [t for t in items if self._shown(t)]
             if not shown:
                 tk.Label(self.body, text=f"({self.word} 없음)" if not items else "(모두 끝냈습니다)",
@@ -173,19 +175,68 @@ class ScheduleBoard(tk.Frame):
         b.bind("<Leave>", lambda _e: b.config(foreground=fg))
         return b
 
+    def _hover_row(self, row, extra, hidden):
+        """마우스를 올린 줄만 옅게 칠하고 숨긴 아이콘(⠿·기한·▲▼·✕)을 보인다 — 평소엔 깔끔하게."""
+        bg, hl = ui_kit.CARD, ui_kit.HOVER_SOFT
+        parts = [row] + list(extra)
+
+        def paint(on):
+            c = hl if on else bg
+            for w in parts:
+                for x in [w] + list(w.winfo_children()):
+                    if getattr(x, "_keep_bg", False):
+                        continue
+                    try:
+                        x.config(background=c)
+                        if isinstance(x, tk.Checkbutton):
+                            x.config(activebackground=c)
+                    except tk.TclError:
+                        pass
+            for x in hidden:
+                try:
+                    x.config(foreground=x._show_fg if on else c)
+                except tk.TclError:
+                    pass
+
+        def leave(_e):
+            px, py = row.winfo_pointerxy()
+            for w in parts:
+                if w.winfo_rootx() <= px < w.winfo_rootx() + w.winfo_width() and \
+                        w.winfo_rooty() <= py < w.winfo_rooty() + w.winfo_height():
+                    return
+            paint(False)
+        for w in parts:
+            for x in [w] + list(w.winfo_children()):
+                x.bind("<Enter>", lambda _e: paint(True), add="+")
+                x.bind("<Leave>", leave, add="+")
+        paint(False)
+
     def _row(self, t, no: int = 0, kinds=()):
         bg = ui_kit.CARD
         row = tk.Frame(self.body, background=bg)
-        row.pack(fill="x", padx=4, pady=1)
+        row.pack(fill="x", padx=4, pady=0, ipady=3)
         slots = ws.slots(t, self.year, self.month)
         cur = ws.current_slot(t, self.year, self.month)
-        self._link(row, "✕", lambda: self._delete(t), bg, hover=ui_kit.DANGER, font=(F, 10))
+        hidden = []                                       # 마우스를 올렸을 때만 보이는 것
+        x = self._link(row, "✕", lambda: self._delete(t), bg, hover=ui_kit.DANGER, font=(F, 10))
+        hidden.append(x)
         for sym, step in (("▼", 1), ("▲", -1)):             # 순번 바꾸기(같은 묶음 안에서 한 칸씩)
-            self._link(row, sym, lambda s=step: self._move_task(t, s, kinds), bg)
-        if self.on_open and t.get("tpl"):
-            self.open_links.append(self._link(row, "✎ 작성", lambda: self.on_open(t), bg, fg=ui_kit.PRIMARY,
-                                              hover=ui_kit.PRIMARY_D, font=(F, 10, "bold")))
-        self.due_links.append(self._link(row, "📅 기한", lambda: self._set_due(t), bg))
+            hidden.append(self._link(row, sym, lambda s=step: self._move_task(t, s, kinds), bg))
+        due = self._link(row, "📅 기한", lambda: self._set_due(t), bg)
+        hidden.append(due)
+        hidden.append(self._link(row, "✏ 이름", lambda: self._rename(t), bg))   # 업무 이름 바꾸기
+        self.due_links.append(due)
+        if self.on_open and t.get("tpl"):              # 작성은 늘 보이는 작은 단추
+            b = tk.Label(row, text="✎ 작성", background=ui_kit.PRIMARY_SOFT, foreground=ui_kit.PRIMARY_D,
+                         font=(F, 9, "bold"), padx=8, pady=1, cursor="hand2")
+            b._keep_bg = True
+            b.pack(side="right", padx=(6, 4))
+            b.bind("<Button-1>", lambda _e: self.on_open(t))
+            b.bind("<Enter>", lambda _e: b.config(background=ui_kit.PRIMARY, foreground="#ffffff"))
+            b.bind("<Leave>", lambda _e: b.config(background=ui_kit.PRIMARY_SOFT, foreground=ui_kit.PRIMARY_D))
+            self.open_links.append(b)
+        for w in hidden:
+            w._show_fg = ui_kit.MUTED
         if t.get("due") is not None:                 # 기한: 7일 안 노랑 · 3일 안 주황 · 지나면 빨강(끝냈으면 회색)
             d = ws.due_date(t, self.year, self.month)
             done_now = cur is not None and ws.is_done(t, cur)
@@ -194,6 +245,15 @@ class ScheduleBoard(tk.Frame):
             text = ws.due_label(t) + (" · 지남" if lv == ws.DUE_OVER else "")
             tk.Label(row, text=text, background=bg, foreground=color,
                      font=(F, 10, "bold") if lv else (F, 10), padx=6).pack(side="right")
+        grip = tk.Label(row, text="⠿", background=bg, foreground=ui_kit.MUTED, font=(F, 12), cursor="fleur",
+                        padx=2)                      # 끌어서 순번 옮기기(마우스를 올린 줄에만 보임)
+        grip.pack(side="left")
+        grip.bind("<ButtonPress-1>", lambda e: self._drag_start(t, kinds, e))
+        grip.bind("<B1-Motion>", self._drag_move)
+        grip.bind("<ButtonRelease-1>", self._drag_end)
+        grip._show_fg = ui_kit.SUB
+        hidden.append(grip)
+        self.row_widgets.append((t, kinds, row))
         if no:
             tk.Label(row, text=f"{no}.", background=bg, foreground=ui_kit.SUB, font=(F, 10), width=3,
                      anchor="e").pack(side="left")
@@ -206,8 +266,9 @@ class ScheduleBoard(tk.Frame):
                                 foreground=ui_kit.MUTED if var.get() else ui_kit.TEXT,
                                 command=lambda: self._toggle(t, key, var.get(), var))
             cb.pack(side="left", fill="x", expand=True, anchor="w")
-            cb.bind("<Double-Button-1>", lambda _e: self._rename(t))
             self.checks.append(cb)
+            self._hover_row(row, (), hidden)
+            tk.Frame(self.body, background=ui_kit.BORDER, height=1).pack(fill="x", padx=12)
             return
         lbl = tk.Label(row, text=ws.render(t["title"], self.year, self.month), background=bg,
                        foreground=ui_kit.TEXT, font=(F, 11, "bold"), anchor="w", padx=6)
@@ -226,6 +287,8 @@ class ScheduleBoard(tk.Frame):
                                 foreground=ui_kit.PRIMARY if now else ui_kit.TEXT,
                                 command=lambda k=key, v=var: self._toggle(t, k, v.get(), v))
             cb.pack(side="left", padx=(0, 8))
+        self._hover_row(row, (boxes,), hidden)
+        tk.Frame(self.body, background=ui_kit.BORDER, height=1).pack(fill="x", padx=12)
 
     # ---------------- 고치기 ----------------
     def _save(self):
@@ -254,6 +317,64 @@ class ScheduleBoard(tk.Frame):
         if ws.move(self.tasks, t, step, kinds):
             self._save()
             self._redraw_keep()
+
+    # ---------------- 마우스로 끌어 순번 옮기기 ----------------
+    def _drag_rows(self, kinds):
+        return [(t, fr) for t, k, fr in getattr(self, "row_widgets", []) if k == kinds and fr.winfo_exists()]
+
+    def _drag_start(self, t, kinds, _e):
+        line = tk.Frame(self.body, background=ui_kit.PRIMARY, height=3)
+        self._drag = {"t": t, "kinds": kinds, "pos": None, "line": line}
+        for tt, fr in self._drag_rows(kinds):
+            if tt is t:
+                fr.config(background=ui_kit.PRIMARY_SOFT)
+                for w in fr.winfo_children():
+                    try:
+                        w.config(background=ui_kit.PRIMARY_SOFT)
+                    except tk.TclError:
+                        pass
+
+    def _drag_move(self, e):
+        d = getattr(self, "_drag", None)
+        if not d:
+            return
+        rows = self._drag_rows(d["kinds"])
+        if not rows:
+            return
+        top, bottom = self.cv.winfo_rooty(), self.cv.winfo_rooty() + self.cv.winfo_height()
+        if e.y_root < top + 24:                  # 위·아래 끝에 가면 저절로 굴린다
+            self.cv.yview_scroll(-1, "units")
+        elif e.y_root > bottom - 24:
+            self.cv.yview_scroll(1, "units")
+        pos = sum(1 for _t, fr in rows if fr.winfo_rooty() + fr.winfo_height() / 2 < e.y_root)
+        d["pos"] = pos
+        fr = rows[pos][1] if pos < len(rows) else rows[-1][1]
+        y = fr.winfo_y() - 2 if pos < len(rows) else fr.winfo_y() + fr.winfo_height()
+        d["line"].place(in_=self.body, x=0, y=max(0, y), relwidth=1)
+        d["line"].lift()
+
+    def _drag_end(self, _e):
+        d = getattr(self, "_drag", None)
+        self._drag = None
+        if not d:
+            return
+        d["line"].destroy()
+        rows = self._drag_rows(d["kinds"])
+        order = [t for t, _fr in rows]
+        if d["pos"] is None or d["t"] not in order:
+            self._redraw_keep()
+            return
+        old = order.index(d["t"])
+        new = d["pos"] - (1 if d["pos"] > old else 0)
+        if new == old:
+            self._redraw_keep()
+            return
+        order.insert(new, order.pop(old))
+        slots = [i for i, t in enumerate(self.tasks) if any(t is x for x in order)]   # 보이는 줄들의 자리만 바꾼다
+        for i, t in zip(slots, order):
+            self.tasks[i] = t
+        self._save()
+        self._redraw_keep()
 
     def _delete(self, t):
         if not messagebox.askyesno(self.title_text,
@@ -289,7 +410,8 @@ class ScheduleBoard(tk.Frame):
         self._redraw_keep()
 
     def _rename(self, t):
-        name = simpledialog.askstring(self.title_text, "이름\n" + ws.TOKEN_HELP.replace(", {년", ",\n{년"),
+        name = simpledialog.askstring(self.title_text, "새 업무 이름을 넣어 주세요.\n\n(" +
+                                      ws.TOKEN_HELP.replace(", {년", ",\n{년") + ")",
                                       initialvalue=t["title"], parent=self)
         if name and name.strip():
             t["title"] = name.strip()

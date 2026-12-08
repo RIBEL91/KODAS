@@ -96,6 +96,38 @@ def open_register(driver) -> None:
         "return !!(window.DocumentList && document.getElementById('editSearchCondition') && window.DoSearch)"),
         30, "기록물등록대장 검색칸이 준비되지 않았습니다.")
     time.sleep(1)
+    set_page_size(driver, PAGE_SIZE)
+
+
+PAGE_SIZE = 50          # 대장 목록·검색은 한 쪽 50개로(2026-11-26 사용자 요청)
+_JS_PAGE_SIZE = r"""
+var s = document.getElementById('listcount'), want = String(arguments[0]);
+if (!s) return 'none';
+if (s.value !== want) {
+  s.value = want;
+  if (typeof s.onchange === 'function') s.onchange(); else s.dispatchEvent(new Event('change'));
+  return 'set';
+}
+return 'same';
+"""
+
+
+def set_page_size(driver, n: int = PAGE_SIZE) -> None:
+    """기록물등록대장 목록의 '목록 개수'(listcount: 10~50개)를 n개로. 이미 n이면 그대로."""
+    try:
+        res = driver.execute_script(_JS_PAGE_SIZE, int(n))
+    except Exception:
+        return
+    if res == "set":                      # 바꾸면 목록을 다시 그리므로 잠깐 기다린다
+        end = time.time() + 10
+        while time.time() < end:
+            time.sleep(0.5)
+            try:
+                if int(driver.execute_script("return Number(window.g_curPageCnt) || 0;") or 0) == int(n):
+                    break
+            except Exception:
+                pass
+        time.sleep(1)
 
 
 _JS_SELECT_YEAR = r"""
@@ -125,6 +157,7 @@ def select_year(driver, year: int | str) -> None:
         except Exception:
             pass
     time.sleep(1.5)
+    set_page_size(driver, PAGE_SIZE)          # 해를 바꾸면 목록 개수가 돌아갈 수 있어 다시 50개로
 
 
 def list_rows(driver) -> list[dict]:
@@ -162,6 +195,7 @@ def search_register(driver, words: str, kind: str = "title") -> None:
     """기록물등록대장 목록을 검색한다(open_register 뒤, contentview 안에서).
     kind: 'title'(문서제목) · 'docnum'(등록번호 — 번호만, 예: '264') · 'charger' · 'receipient' · 'keyword'.
     (품질평가 폴더링이 등록번호로 찾는다 — 제목 검색은 괄호 때문에 빗나감)"""
+    set_page_size(driver, PAGE_SIZE)
     driver.execute_script("document.getElementById('searchType').value = arguments[1];"
                           "document.getElementById('editSearchCondition').value = arguments[0]; DoSearch();",
                           words, kind)

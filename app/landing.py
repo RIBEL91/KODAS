@@ -104,7 +104,8 @@ def _fmt_time(s: str) -> str:
 #  왼쪽 메뉴
 # ======================================================================
 class Sidebar(HitCanvas):
-    NAV = (("home", "홈", "home"), ("write", "공문 작성", "edit"), ("picker", "서식 고르기", "layers"),
+    # 홈 밑 '공문 작성'은 2026-12-02 사용자 요청으로 뺌(서식을 고르면 공문 작성 화면이 열린다)
+    NAV = (("home", "홈", "home"), ("picker", "서식 고르기", "layers"),
            ("history", "작성 이력", "history"), None, ("settings", "환경 설정", "settings"),
            ("mydocs", "나의 공문 작성", "star"))
     # 단지기본정보는 처음 화면 바로가기·[파일] 메뉴·아래 관리소 카드에서 연다
@@ -260,10 +261,12 @@ class Home(HitCanvas):
 
     def __init__(self, parent, on_select, logo_path: str = "", version: str = "", counts: dict | None = None,
                  on_pick=None, items=None, on_new=None, shortcuts=(), history=None, on_history=None, user=None,
-                 on_more=None, todo=None, on_todo=None, on_todo_all=None, on_check=None):
+                 on_more=None, todo=None, on_todo=None, on_todo_all=None, on_check=None,
+                 on_todo_hide=None):
         super().__init__(parent, bg=PAGE)
-        self.todo = todo or (lambda: [])        # () → 이달 작성해야 할 문서 [{"title","date","urgency",…}]
+        self.todo = todo or (lambda: [])        # () → 이달의 업무 [{"title","date","urgency",…}]
         self.on_todo = on_todo                  # 줄을 누르면 on_todo(항목)
+        self.on_todo_hide = on_todo_hide        # 카드 ✕ → on_todo_hide(항목, True), [모두 보기]에서 되돌리면 False
         self.on_todo_all = on_todo_all          # '전체보기' → 나의 공문·업무 일정표
         self.on_check = on_check                # [품질평가 체크하기] 칸(아직 준비 중)
         self.on_more = on_more                  # '비슷한 공문 모두 보기' → on_more(검색어)
@@ -303,6 +306,12 @@ class Home(HitCanvas):
         self.query.set("")
 
         def put():
+            try:                       # 안내 창·튜토리얼이 이 창을 막아 둔 동안에는 포커스를 뺏지 않는다
+                import ctypes
+                if not ctypes.windll.user32.IsWindowEnabled(int(self.winfo_toplevel().wm_frame(), 16)):
+                    return
+            except (AttributeError, OSError, ValueError, tk.TclError):
+                pass
             if self.winfo_ismapped() and self.focus_get() is not self.search_entry:
                 self.search_entry.focus_force()
         self.after_idle(put)
@@ -561,7 +570,7 @@ class Home(HitCanvas):
             self.add_hit((tx0, ty0, tx0 + ww, ty0 + th), cmd,
                          (lambda t=lt: lambda v: self.itemconfigure(t, fill=PRIMARY_D if v else TEXT))())
 
-        # ---- 오른쪽: 이달 작성해야 할 문서(나의 공문·업무 일정표에 기한을 넣은 것) ----
+        # ---- 오른쪽: 이달의 업무(나의 공문·업무 일정표에 기한을 넣은 것) ----
         p2y0 = p1y1 + gap
         p2y1 = h - m - 16 * k
         self.create_text(px1 - 4 * k, p2y1 + 8 * k, anchor="ne", justify="right", width=rw,
@@ -569,7 +578,7 @@ class Home(HitCanvas):
                          font=(FONT, fs(7.5, k, 7)), fill=MUTED)          # 개발자(작고 연하게)
         P.card(px0, p2y0, px1, p2y1, 18 * k)
         self.rects["todo"] = (px0, p2y0, px1, p2y1)
-        self.create_text(px0 + pad + 2 * k, p2y0 + 32 * k, anchor="w", text="이달 작성해야 할 문서",
+        self.create_text(px0 + pad + 2 * k, p2y0 + 32 * k, anchor="w", text="이달의 업무",
                          font=(FONT, fs(14, k, 10), "bold"), fill=TEXT)
         if self.on_todo_all:
             more = self.create_text(px1 - pad - 14 * k, p2y0 + 32 * k, anchor="e", text="전체보기",
@@ -579,21 +588,23 @@ class Home(HitCanvas):
             self.add_hit((mb[0] - 4 * k, mb[1] - 6 * k, px1 - pad + 4 * k, mb[3] + 6 * k), self.on_todo_all,
                          lambda v: self.itemconfigure(more, fill=PRIMARY_D if v else SUB))
         try:
-            todo = self.todo()
+            everything = self.todo()
         except Exception:                       # 일정 파일이 깨졌어도 홈 화면은 뜨게
-            todo = []
+            everything = []
+        todo = [it for it in everything if not it.get("hidden")]      # ✕로 숨긴 일은 [모두 보기]에서만
+        hidden = len(everything) - len(todo)
         ry = p2y0 + 58 * k
         rh, rg = 62 * k, 8 * k
         fit = max(0, int((p2y1 - pad + rg - ry) // (rh + rg)))
         if not todo:
             self.create_text((px0 + px1) / 2, (ry + p2y1) / 2, anchor="center", justify="center",
-                             text="이달 기한이 있는 일이 없습니다.\n[나의 공문 작성]에서 📅 기한을 넣으면\n여기에 보입니다.",
+                             text="홈에 보일 일이 없습니다." if hidden else "이달 기한이 있는 일이 없습니다.\n[나의 공문 작성]에서 📅 기한을 넣거나\n예비입주자·자격검증 기한이 있으면\n여기에 보입니다.",
                              font=(FONT, fs(10, k, 8.5)), fill=MUTED)
         colors = {"soon": "#c99700", "near": "#ee7a00", "over": "#d93025"}
         tints = {"soon": "amber", "near": "amber", "over": "red"}
         chars = max(8, int((rw - 120 * k) / (11 * k)))
         today = dt.date.today()
-        shown = todo[:fit] if len(todo) <= fit else todo[:max(0, fit - 1)]
+        shown = todo[:fit] if len(todo) <= fit and not (hidden and len(todo) == fit) else todo[:max(0, fit - 1)]
         for it in shown:
             rx = px0 + pad - 6 * k
             P.rrect(rx, ry, px1 - pad + 6 * k, ry + rh, 12 * k, SIDEBAR, outline=BORDER)
@@ -606,21 +617,101 @@ class Home(HitCanvas):
             d, left = it["date"], (it["date"] - today).days
             when = "오늘까지" if left == 0 else (f"{-left}일 지남" if left < 0 else f"{left}일 남음")
             self.create_text(rx + 54 * k, ry + rh / 2 + 12 * k, anchor="w",
-                             text=f"{d.month}월 {d.day}일까지 · {when}",
+                             text=(f"{it['label']} {d.month}월 {d.day}일 · {when}" if it.get("label") else
+                                   f"{d.month}월 {d.day}일까지 · {when}"),
                              font=(FONT, fs(9, k, 8), "bold" if lv else "normal"), fill=colors.get(lv, SUB))
             if self.on_todo:
                 self.add_hit((rx, ry, px1 - pad + 6 * k, ry + rh), lambda it=it: self.on_todo(it))
+            if self.on_todo_hide:                # 오른쪽 위 ✕: 홈에서만 숨긴다(카드보다 나중에 넣어 먼저 눌린다)
+                xx, xy = px1 - pad - 8 * k, ry + 15 * k
+                xt = self.create_text(xx, xy, text="✕", font=(FONT, fs(10, k, 8)), fill=MUTED)
+                if it is shown[0]:
+                    self.rects["todo_x"] = (xx - 12 * k, xy - 12 * k, xx + 12 * k, xy + 12 * k)
+                self.add_hit((xx - 13 * k, xy - 14 * k, xx + 13 * k, xy + 14 * k),
+                             lambda it=it: self.on_todo_hide(it, True),
+                             lambda v, t=xt: self.itemconfigure(t, fill="#d93025" if v else MUTED))
             ry += rh + rg
-        if len(todo) > len(shown):
-            self.create_text((px0 + px1) / 2, ry + 12 * k, anchor="center",
-                             text=f"외 {len(todo) - len(shown)}건 더 있음 — 전체보기",
-                             font=(FONT, fs(9, k, 8)), fill=SUB)
+        more_n = len(todo) - len(shown)
+        if more_n or hidden:
+            said = " · ".join(x for x in (f"외 {more_n}건 더 있음" if more_n else "",
+                                          f"숨긴 일 {hidden}건" if hidden else "") if x)
+            ty = ry + 12 * k if shown else p2y1 - 30 * k
+            rest = self.create_text((px0 + px1) / 2, ty, anchor="center", text=f"{said} — 모두 보기",
+                                    font=(FONT, fs(9, k, 8)), fill=SUB)
+            if self.on_todo:
+                b = self.bbox(rest)
+                self.add_hit((b[0] - 10 * k, b[1] - 6 * k, b[2] + 10 * k, b[3] + 6 * k),
+                             lambda: todo_list(self, everything, self.on_todo, k, self.on_todo_hide),
+                             lambda v: self.itemconfigure(rest, fill=PRIMARY_D if v else SUB))
 
         self._img = P.finish()
         self.create_image(0, 0, anchor="nw", image=self._img, tags="bg")
         self.tag_lower("bg")
         if self.query.get().strip():
             self._show_results()
+
+
+def todo_list(parent, todo: list, on_todo, k: float = 1.0, on_hide=None):
+    """[… — 모두 보기]: 이달의 업무를 숨긴 것까지 모두 보여 주는 창. 줄을 누르면 그 일로 가고,
+    '홈 화면' 칸을 누르면 홈에서 숨기거나 다시 보이게 한다."""
+    from tkinter import ttk
+    top = parent.winfo_toplevel()
+    dlg = tk.Toplevel(top)
+    dlg.title("이달의 업무")
+    dlg.transient(top)
+    dlg.configure(padx=14, pady=12, background=ttk.Style().lookup("TFrame", "background") or "#fafafa")
+    cols = (("일", 260), ("기한", 190), ("남은 날", 90), ("어디", 170)) + ((("홈 화면", 150),) if on_hide else ())
+    tv = ttk.Treeview(dlg, columns=[c for c, _w in cols], show="headings", selectmode="browse",
+                      height=min(18, len(todo)))
+    for c, w in cols:
+        tv.heading(c, text=c)
+        tv.column(c, width=int(w * k), anchor="w")
+    for lv, color in (("soon", "#c99700"), ("near", "#ee7a00"), ("over", "#d93025")):
+        tv.tag_configure(lv, foreground=color)
+    tv.tag_configure("hidden", foreground=MUTED)
+    today = dt.date.today()
+
+    def home(it):
+        return "숨김 → 다시 보이기" if it.get("hidden") else "보임 → 숨기기"
+    for i, it in enumerate(todo):
+        d, left = it["date"], (it["date"] - today).days
+        tv.insert("", "end", iid=str(i), tags=("hidden" if it.get("hidden") else it.get("urgency") or "",), values=(
+            it["title"], f"{it.get('label', '')} {d.month}월 {d.day}일".strip(),
+            "오늘까지" if left == 0 else f"{-left}일 지남" if left < 0 else f"{left}일 남음", it.get("board", ""), home(it))[:len(cols)])
+    sb = ttk.Scrollbar(dlg, orient="vertical", command=tv.yview)
+    tv.configure(yscrollcommand=sb.set)
+    tv.grid(row=0, column=0, sticky="nsew")
+    sb.grid(row=0, column=1, sticky="ns")
+    dlg.grid_rowconfigure(0, weight=1)
+    dlg.grid_columnconfigure(0, weight=1)
+
+    def go(_e=None):
+        sel = tv.selection()
+        if sel:
+            it = todo[int(sel[0])]
+            dlg.destroy()
+            on_todo(it)
+
+    def click(e):
+        row = tv.identify_row(e.y)
+        if not row or tv.identify_region(e.x, e.y) != "cell":
+            return
+        if on_hide and tv.identify_column(e.x) == f"#{len(cols)}":
+            it = todo[int(row)]
+            on_hide(it, not it.get("hidden"))
+            tv.set(row, cols[-1][0], home(it))
+            tv.item(row, tags=("hidden" if it.get("hidden") else it.get("urgency") or "",))
+        else:
+            go()
+    tv.bind("<ButtonRelease-1>", click)
+    tv.bind("<Return>", go)
+    dlg.bind("<Escape>", lambda _e: dlg.destroy())
+    ttk.Label(dlg, foreground=SUB, text="줄을 누르면 그 일로 갑니다." + (
+        " '홈 화면' 칸을 누르면 홈에서 숨기거나 다시 보이게 합니다." if on_hide else "")).grid(row=1, column=0, sticky="w")
+    ttk.Button(dlg, text="닫기", command=dlg.destroy).grid(row=2, column=0, columnspan=2, sticky="e", pady=(6, 0))
+    dlg.geometry(f"+{top.winfo_rootx() + int(120 * k)}+{top.winfo_rooty() + int(100 * k)}")
+    tv.focus_set()
+    return dlg
 
 
 HERO_COLORS = ui_kit.HERO      # 디자인에 따라 바뀐다
@@ -630,6 +721,25 @@ Landing = Home      # 예전 이름
 # ======================================================================
 #  서식 고르기
 # ======================================================================
+def display_numbers(items) -> dict:
+    """서식 고르기 화면에 보이는 번호 {번호(키): 1, 2, …} — 한 분야의 서식들 [(키, 서식)].
+    매월·매주·수시 묶음마다 1부터, 펼침 묶음이 있으면 묶음 차례(BUNDLES) → 묶음 안 차례로 센다.
+    공문 작성 화면 제목도 이 번호를 써서 두 화면 번호가 같게 한다."""
+    out = {}
+    for cycle in ("매월", "매주", "수시"):
+        mine = [it for it in items if it[1].cycle == cycle]
+        if any(t.bundle for _, t in mine):
+            mine.sort(key=lambda it: Picker._bundle_rank(Picker, it[1]))
+        out.update({n: j for j, (n, _) in enumerate(mine, 1)})
+    return out
+
+
+def numbered_label(no, t) -> str:
+    """'02. 갱신계약 사전서류 제출 안내(국민임대)' — 파일 번호 대신 화면 번호."""
+    name = t.label.split(". ", 1)[-1] if ". " in t.label else t.label
+    return f"{no:02d}. {name}" if no else t.label
+
+
 class Picker(tk.Frame):
     """서식 고르기 화면. 위에 제목·검색칸, 아래에 '매월 작성' / '기타 공문'(매주) 카드.
     show(분야, [(번호, 서식) …], 고른 번호)로 채운다. 서식을 누르면 on_pick(번호), '처음 화면'은 on_home()."""
@@ -802,11 +912,8 @@ class Picker(tk.Frame):
         col_end = [top, top]
         sections = [s for s in self.SECTIONS if s[0] != "매주" or any(t.cycle == "매주" for _, t in self.items)]
         for i, (cycle, label, eng) in enumerate(sections):
-            mine_all = [it for it in self.items if it[1].cycle == cycle]
-            fold = any(t.bundle for _, t in mine_all)
-            if fold:
-                mine_all.sort(key=lambda it: self._bundle_rank(it[1]))
-            nos = {n: j for j, (n, _) in enumerate(mine_all, 1)}
+            fold = any(t.bundle for _, t in self.items if t.cycle == cycle)
+            nos = display_numbers(self.items)
             mine = [(n, t) for n, t in shown if t.cycle == cycle]
             col = i % 2 if two else 0
             x = mx + col * (col_w + cgap)

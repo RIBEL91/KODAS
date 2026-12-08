@@ -154,3 +154,23 @@ def test_old_store_splits_name_change(tmp_path, monkeypatch):
     again = vl.store_load()
     assert "명의변경·예비자정기" not in json.loads(path.read_text(encoding="utf-8"))
     assert again["명의변경"][0][vl.NAME_CHANGE_DATE] == dt.date(2026, 1, 5) and len(again["예비자정기"]) == 2
+
+
+def test_month_due_for_home():
+    D, t = dt.date, dt.date(2026, 12, 4)
+
+    def rec(month, asked="", sent="", done="", status="주민등록 검증"):
+        return {"입주자격검색": month, "요청일": asked, "범정부 송신": sent, "조사완료일": done, "갱신완료": status}
+    rows = [rec("27-4월", D(2026, 11, 11), D(2026, 11, 12)),              # 송신 + 40일 = 12-22
+            rec("27-5월", D(2026, 12, 3)),                               # 요청 + 7일 = 12-10
+            rec("27-3월", D(2026, 10, 6), D(2026, 10, 9), D(2026, 11, 12)),  # 다 적음
+            rec("27-6월"), rec("27-7월", D(2026, 11, 2), "-"),              # 요청 전 / 송신 안 하는 줄
+            rec("27-8월", D(2026, 12, 1), D(2026, 12, 2)),                # 1-11: 아직 멀다
+            rec("26-1월", D(2026, 9, 2), status="계약완료")]
+    got = vl.month_due({vl.RENEW.key: rows}, t)
+    assert [(x["title"], x["date"], x["verify"]["col"]) for x in got] == [
+        ("5월 갱신 범정부 송신 기록", D(2026, 12, 10), "범정부 송신"),
+        ("4월 갱신 조사완료일 확인", D(2026, 12, 22), "조사완료일")]
+    assert vl.month_due({vl.RENEW.key: rows}, D(2026, 12, 12))[0]["urgency"] == "over"
+    assert "8월 갱신 조사완료일 확인" in [x["title"] for x in vl.month_due({vl.RENEW.key: rows}, D(2027, 1, 2))]
+    assert vl.month_due({}, t) == []

@@ -661,9 +661,35 @@ def open_path(p: str, parent=None) -> bool:
     return False
 
 
+# ---- 한/영 실수 고치기: 한글 모드로 친 비밀번호를 친 자판(두벌식)의 영문으로 되돌린다 ----
+_KEY = dict(zip("ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎㅏㅐㅑㅒㅓㅔㅕㅖㅗㅛㅜㅠㅡㅣ",
+                ["r", "R", "s", "e", "E", "f", "a", "q", "Q", "t", "T", "d", "w", "W", "c", "z", "x", "v", "g",
+                 "k", "o", "i", "O", "j", "p", "u", "P", "h", "y", "n", "b", "m", "l"]))
+_KEY.update({"ㅘ": "hk", "ㅙ": "ho", "ㅚ": "hl", "ㅝ": "nj", "ㅞ": "np", "ㅟ": "nl", "ㅢ": "ml",
+             "ㄳ": "rt", "ㄵ": "sw", "ㄶ": "sg", "ㄺ": "fr", "ㄻ": "fa", "ㄼ": "fq", "ㄽ": "ft",
+             "ㄾ": "fx", "ㄿ": "fv", "ㅀ": "fg", "ㅄ": "qt"})
+_CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+_JUNG = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"
+_JONG = ["", *"ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"]
+
+
+def ko2en(text: str) -> str:
+    """'가1!' → 'rk1!': 한글 글자(완성형·낱자)를 두벌식 자판의 영문 키로 바꾼다. 나머지 글자는 그대로."""
+    out = []
+    for ch in text or "":
+        code = ord(ch) - 0xAC00
+        if 0 <= code < 11172:
+            out.append(_KEY[_CHO[code // 588]] + _KEY[_JUNG[code % 588 // 28]]
+                       + (_KEY[_JONG[code % 28]] if code % 28 else ""))
+        else:
+            out.append(_KEY.get(ch, ch))
+    return "".join(out)
+
+
 class PeekEntry(ttk.Entry):
     """비밀번호 칸: 평소에는 ●로 가리고, 글자를 칠 때 방금 친 한 글자만 잠깐 보여 준다(휴대폰처럼).
-    get()·insert()·delete()는 실제 글자로 동작한다(화면 글자 수 = 실제 글자 수)."""
+    get()·insert()·delete()는 실제 글자로 동작한다(화면 글자 수 = 실제 글자 수).
+    한글 모드로 친 글자는 영문 키로 바꿔 넣는다(ko2en — 홈넷 비밀번호 한/영 실수, 2026-12-02)."""
     MASK = "●"
     PEEK_MS = 900
     PASS_KEYS = {"Left", "Right", "Home", "End", "Tab", "ISO_Left_Tab", "Return", "KP_Enter", "Escape",
@@ -681,7 +707,7 @@ class PeekEntry(ttk.Entry):
 
     # ---- 실제 값 ----
     def get(self):
-        return self._real
+        return ko2en(self._real)
 
     def _idx(self, index):
         if index == "end":
@@ -692,8 +718,9 @@ class PeekEntry(ttk.Entry):
 
     def insert(self, index, string):
         i = self._idx(index)
-        self._real = self._real[:i] + str(string) + self._real[i:]
-        self._render(cursor=i + len(str(string)))
+        string = ko2en(str(string))
+        self._real = self._real[:i] + string + self._real[i:]
+        self._render(cursor=i + len(string))
 
     def delete(self, first, last=None):
         a = self._idx(first)
@@ -745,8 +772,9 @@ class PeekEntry(ttk.Entry):
             if sel:
                 self._real = self._real[:sel[0]] + self._real[sel[1]:]
                 i = sel[0]
-            self._real = self._real[:i] + e.char + self._real[i:]
-            self._render(peek=i, cursor=i + 1)
+            ch = ko2en(e.char)                             # 한글 모드면 친 자판의 영문으로
+            self._real = self._real[:i] + ch + self._real[i:]
+            self._render(peek=i + len(ch) - 1, cursor=i + len(ch))
             return "break"
         return None
 
@@ -837,3 +865,126 @@ class BusyWindow(tk.Toplevel):
             self.destroy()
         except tk.TclError:
             pass
+
+
+class Suggest:
+    """입력칸 아래에 뜨는 찾기 목록(사용자 요청 2026-12-02: 단지명을 고르거나 일부 글자로 찾기).
+
+    find(text) → 항목 목록, show(item) → 목록에 보일 글자, on_pick(item) → 골랐을 때.
+    글자를 치면 맞는 것만 보이고 ↓↑로 옮겨 Enter, 또는 마우스로 누른다. Esc·다른 곳 누르면 닫힌다.
+    입력칸이 포커스를 계속 가지므로(목록 창은 포커스를 받지 않음) 한글 입력이 끊기지 않는다.
+    """
+
+    def __init__(self, entry, find, show, on_pick, rows: int = 10, width: int = 0):
+        self.entry, self.find, self.show_text, self.on_pick = entry, find, show, on_pick
+        self.rows, self.width = rows, width
+        self.pop = self.lb = None
+        self.items: list = []
+        entry.bind("<KeyRelease>", self._key, add="+")
+        entry.bind("<Down>", lambda _e: self._move(1), add="+")
+        entry.bind("<Up>", lambda _e: self._move(-1), add="+")
+        entry.bind("<Return>", self._enter, add="+")
+        entry.bind("<Escape>", self._escape, add="+")
+        entry.bind("<FocusOut>", lambda _e: entry.after(200, self._maybe_hide), add="+")
+        entry.bind("<Destroy>", lambda _e: self.hide(), add="+")
+        entry.bind("<MouseWheel>", lambda e: self._wheel(e) if self.is_open() else None, add="+")
+
+    def _key(self, e):
+        if e.keysym in ("Down", "Up", "Return", "Escape", "Tab", "Shift_L", "Shift_R", "Control_L",
+                        "Control_R", "Alt_L", "Alt_R"):
+            return
+        self.open()
+
+    def open(self, everything: bool = False):
+        text = "" if everything else self.entry.get().strip()
+        self.items = self.find(text)
+        if not self.items:
+            self.hide()
+            return
+        if self.pop is None or not self.pop.winfo_exists():
+            top = self.entry.winfo_toplevel()
+            self.pop = tk.Toplevel(top)
+            self.pop.overrideredirect(True)
+            self.pop.attributes("-topmost", True)
+            fr = tk.Frame(self.pop, background=PRIMARY, padx=1, pady=1)
+            fr.pack(fill="both", expand=True)
+            self.lb = tk.Listbox(fr, activestyle="none", borderwidth=0, highlightthickness=0, takefocus=0,
+                                 font=("맑은 고딕", 10), selectbackground=PRIMARY_SOFT, selectforeground=TEXT,
+                                 background="white", foreground=TEXT, exportselection=False)
+            sb = ttk.Scrollbar(fr, orient="vertical", command=self.lb.yview)
+            self.lb.configure(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y")
+            self.lb.pack(side="left", fill="both", expand=True)
+            for w in (self.pop, fr, self.lb, sb):        # 휠은 목록만 굴리고 뒤 화면으로 넘기지 않는다
+                w.bind("<MouseWheel>", self._wheel)
+            self.lb.bind("<ButtonRelease-1>", self._click)
+            self.lb.bind("<Motion>", lambda e: (self.lb.selection_clear(0, "end"),
+                                                self.lb.selection_set(self.lb.nearest(e.y))))
+        self.lb.delete(0, "end")
+        for it in self.items:
+            self.lb.insert("end", " " + self.show_text(it))
+        self.lb.configure(height=min(self.rows, len(self.items)))
+        self.lb.selection_set(0)
+        self.lb.see(0)
+        x, y = self.entry.winfo_rootx(), self.entry.winfo_rooty() + self.entry.winfo_height()
+        w = max(self.entry.winfo_width(), self.width)
+        self.pop.update_idletasks()
+        self.pop.geometry(f"{w}x{self.pop.winfo_reqheight()}+{x}+{y}")
+        self.pop.lift()
+
+    def _wheel(self, e):
+        if self.lb is not None:
+            self.lb.yview_scroll(-3 if e.delta > 0 else 3, "units")
+        return "break"
+
+    def is_open(self) -> bool:
+        return self.pop is not None and self.pop.winfo_exists()
+
+    def _escape(self, _e):
+        """목록이 떠 있으면 목록만 닫는다(화면의 Esc까지 가지 않게)."""
+        if self.is_open():
+            self.hide()
+            return "break"
+        return None
+
+    def hide(self):
+        if self.is_open():
+            self.pop.destroy()
+        self.pop = self.lb = None
+
+    def _maybe_hide(self):
+        try:
+            f = self.entry.focus_get()
+        except (KeyError, tk.TclError):
+            f = None
+        if f is not self.entry:
+            self.hide()
+
+    def _move(self, step):
+        if not self.is_open():
+            self.open(everything=not self.entry.get().strip())
+            return "break"
+        cur = self.lb.curselection()
+        i = max(0, min(len(self.items) - 1, (cur[0] if cur else -1) + step))
+        self.lb.selection_clear(0, "end")
+        self.lb.selection_set(i)
+        self.lb.see(i)
+        return "break"
+
+    def _enter(self, _e):
+        if not self.is_open():
+            return None
+        cur = self.lb.curselection()
+        if cur:
+            self._pick(cur[0])
+        return "break"
+
+    def _click(self, e):
+        if self.lb is not None and self.items:
+            self._pick(self.lb.nearest(e.y))
+
+    def _pick(self, i):
+        item = self.items[i]
+        self.hide()
+        self.entry.focus_set()
+        self.on_pick(item)

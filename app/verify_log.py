@@ -689,6 +689,47 @@ def store_import_excel(path: str) -> int:
     return sum(len(v) for v in data.values())
 
 
+# ---------------- 홈 '이달의 업무'(사용자 요청 2026-12-04) ----------------
+BOARD = "자격검증 기록"
+ASKED, SENT, SURVEYED = "요청일", "범정부 송신", "조사완료일"
+SEND_DAYS, SURVEY_DAYS = 7, 40        # 요청일 → 송신 기록 기한 / 송신 → 조사완료가 보통 나오는 날
+
+
+def due_of(rec: dict) -> tuple | None:
+    """갱신계약 줄에서 기다리는 일: (칸, 할 일, 기한 이름, 기한). 없으면 None.
+    범정부 송신이 비었으면 요청일 + 7일까지, 송신했고 조사완료일이 비었으면 송신 + 40일. '-'처럼 글자를 적은 칸은 적은 것으로 본다."""
+    if is_done(RENEW, rec) or rec.get(SURVEYED):
+        return None
+    asked, sent = rec.get(ASKED), rec.get(SENT)
+    if not sent:
+        return (SENT, "범정부 송신 기록", "송신 기한", asked + dt.timedelta(days=SEND_DAYS)) \
+            if isinstance(asked, dt.date) else None
+    return (SURVEYED, "조사완료일 확인", "예상일", sent + dt.timedelta(days=SURVEY_DAYS)) \
+        if isinstance(sent, dt.date) else None
+
+
+def month_due(data: dict, today: dt.date | None = None) -> list[dict]:
+    """[홈 → 이달의 업무]: 지난 것, 이번 달 것, 달이 넘어가도 7일 안인 것. 기한 빠른 순."""
+    import calendar
+    import work_schedule as ws
+    today = today or dt.date.today()
+    last = max(today.replace(day=calendar.monthrange(today.year, today.month)[1]), today + dt.timedelta(days=7))
+    out = []
+    for r in data.get(RENEW.key, []):
+        due = due_of(r)
+        if due is None or due[3] > last:
+            continue
+        col, what, label, d = due
+        name = str(r.get("입주자격검색") or "").strip()
+        m = MONTH_RE.fullmatch(name)
+        out.append({"title": f"{int(m.group(2))}월 갱신 {what}" if m else f"{name} {what}".strip(), "date": d,
+                    "label": label, "urgency": ws.urgency(d, today), "board": BOARD,
+                    "task": {"id": f"{name}|{show(r.get(ASKED))}|{col}"},
+                    "verify": {"입주자격검색": r.get("입주자격검색"), ASKED: r.get(ASKED), "col": col}})
+    out.sort(key=lambda x: x["date"])
+    return out
+
+
 def store_book() -> Book:
     """화면·공문 작성에 쓰는 기록(따로 저장한 것)."""
     return Book(store_load(), False, (), ())

@@ -5,12 +5,14 @@
 상신(결재올림)은 사람이 직접 누른다.
 """
 import csv
+import copy
 import datetime as dt
 import os
 import queue
 import re
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
@@ -18,6 +20,13 @@ from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 import complex_info
 import doc_template as dtpl
 import explain_list
+import explain_result
+import renewal_done
+import renewal_notice
+import renewal_targets
+import scan_lock
+import scan_resident
+import autostart
 import pii_guard
 import homnet
 import homnet_draft
@@ -27,7 +36,7 @@ import roster
 import settings_store
 import ui_kit
 
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 FONT = (ui_kit.FONT, 10)
 FONT_B = (ui_kit.FONT, 10, "bold")
 # 수신자 엑셀 업로드 칸: 눈에 띄게 주황 테두리·연한 바탕
@@ -52,7 +61,7 @@ SELECT_BG = ui_kit.PRIMARY_SOFT       # 목록에서 고른 줄
 LINK_KEYS = ("문서링크", "심사결과링크", "소명안내링크", "명의변경심사링크")   # 자동 작성 때 홈넷 [문서링크]로 채우는 칸
 TEXT_OPTS = dict(bg="white", relief="flat", borderwidth=0, highlightthickness=1,
                  highlightbackground="#e0e0e0", highlightcolor=ACCENT, padx=6, pady=4)
-INFO_FIELDS = [("단지명", "단지명", "예: 광주우산3 (관리소명·약칭은 자동)"),
+INFO_FIELDS = [("단지명", "단지명", "▾ 단지 목록에서 고르기 · 이름 일부를 치면 찾아 줍니다"),
                ("담당자", "담당자 이름", "예: 홍길동"),
                ("전화번호", "담당자 전화번호", "예: 031-000-0000"),
                ("임대유형", "공급유형", "16·24번 계약특수조건과 {단지:공급유형}에 씁니다")]   # 저장 키는 예전 그대로
@@ -143,8 +152,14 @@ def auto_date_rule(label: str, fields: dict):
     - 안내문시행일: 작성일(오늘)"""
     if label in ("만료일", "계약체결기한") and "갱신월" in fields:
         return lambda dates, today: month_end(dates["갱신월"]) if dates.get("갱신월") else None
+    if label == "명도기한" and "갱신월" in fields:      # 해지 통보: 자진 명도기한 = 계약만료일(갱신월 말일)
+        return lambda dates, today: month_end(dates["갱신월"]) if dates.get("갱신월") else None
     if label == "재임대월" and "갱신월" in fields:
         return lambda dates, today: months_before(dates["갱신월"], 2) if dates.get("갱신월") else None
+    # 갱신계약 체결절차 표(영구임대 사전서류 안내 2안): 대상자 확정 = 갱신월 3개월 전, 체결안내 = 2개월 전
+    for name, n in (("대상자확정월", 3), ("체결안내월", 2)):
+        if label == name and "갱신월" in fields:
+            return lambda dates, today, n=n: months_before(dates["갱신월"], n) if dates.get("갱신월") else None
     if label == "대상세대 갱신월" and "검색월" in fields:
         return lambda dates, today: months_before(dates["검색월"], 13) if dates.get("검색월") else None
     if label == "안내문시행일":
@@ -165,8 +180,10 @@ OTHER_SHEET = "명의변경"                   # 자격검증 기록 탭(권리�
 ROUND_SHEETS = (OTHER_SHEET, "예비자정기")   # 달이 아니라 차수(또는 이름·최근 줄)로 찾는 탭
 AUTO_DATE_NOTES = {"안내문시행일": "작성일", "대상세대 갱신월": "검색월 13개월 전",
                    "재임대월": "갱신월 2개월 전", "2회차납부일": "계약 만료월 6개월 뒤 말일",
-                   "3회차납부일": "계약 만료월 1년 뒤 말일"}   # 나머지는 갱신월 말일
-DATE_MONTH_AUTO = ("대상세대 갱신월", "재임대월")     # 달만 보이는 자동 날짜
+                   "3회차납부일": "계약 만료월 1년 뒤 말일",
+                   "대상자확정월": "갱신월 3개월 전", "체결안내월": "갱신월 2개월 전",
+                   "명도기한": "계약만료일(갱신월 말일)"}   # 나머지는 갱신월 말일
+DATE_MONTH_AUTO = ("대상세대 갱신월", "재임대월", "대상자확정월", "체결안내월")     # 달만 보이는 자동 날짜
 
 
 def saved_geometry(geo: str, sw: int, sh: int) -> str:
@@ -226,17 +243,28 @@ class MonthEntry(ttk.Frame):
 class ChoiceBox(ttk.Frame):
     """{선택:형별=36|46|51} 칸: 체크칸을 늘어놓고 고른 것을 '36, 51'처럼 돌려준다(입력칸처럼 get()을 쓴다)."""
 
-    def __init__(self, parent, options: list[str], suffix: str = "", command=None, single: bool = False):
+    def __init__(self, parent, options: list[str], suffix: str = "", command=None, single: bool = False, on_setup=None):
         super().__init__(parent)
         self.vars = []
         self.single = single        # 하나만 고르는 칸(예: 분기)
         self.command = command
+        self.suffix, self.on_setup = suffix, on_setup      # on_setup: 고를 것이 없을 때 [평형 설정하기]
+        self.set_options(options)
+
+    def set_options(self, options: list[str]) -> None:
+        """고를 것을 바꾼다(단지기본정보의 평형을 저장했을 때). 그대로 남은 것의 체크는 지킨다."""
+        picked = self.get()
+        for w in self.winfo_children():
+            w.destroy()
+        self.vars = []
         if not options:
-            ttk.Label(self, text="고를 것이 없습니다 — [단지기본정보]의 평형 칸을 채워 주세요",
+            ttk.Label(self, text="고를 것이 없습니다 — [단지기본정보]에 평형을 적으면 여기에 나옵니다",
                       foreground="#b45309").pack(side="left")
+            if self.on_setup:
+                ttk.Button(self, text="평형 설정하기", command=self.on_setup).pack(side="left", padx=8)
         for opt in options:
-            v = tk.BooleanVar(value=False)
-            ttk.Checkbutton(self, text=dtpl.choice_label(opt, suffix), variable=v,
+            v = tk.BooleanVar(value=opt in picked.split(dtpl.CHOICE_SEP))
+            ttk.Checkbutton(self, text=dtpl.choice_label(opt, self.suffix), variable=v,
                             command=lambda v=v: self._picked(v)).pack(side="left", padx=(0, 10))
             self.vars.append((opt, v))
 
@@ -391,6 +419,41 @@ class CollectDialog(tk.Toplevel):
         self.destroy()
 
 
+def attach_fix(ex) -> str:
+    """붙임 엑셀(암호 사본)을 못 만든 까닭을 쉬운 말로."""
+    s = f"{type(ex).__name__} {ex}"
+    if "Invalid class string" in s or "-2147221005" in s or "클래스 문자열" in s:
+        return "이 PC에 마이크로소프트 엑셀이 없거나 등록되지 않아 암호 파일을 만들 수 없습니다(한셀만 있는 PC 등)."
+    if "찾지 못했습니다" in s or "FileNotFound" in s or "No such file" in s:
+        return "갱신대상 엑셀을 찾지 못했습니다(엑셀을 닫았거나 파일을 옮겼습니다). 다시 넣어 주세요."
+    if "Permission" in s or "-2147352567" in s or "being used" in s:
+        return "엑셀 파일이 다른 곳에서 열려 있거나 잠겨 있어 저장하지 못했습니다. 엑셀의 '편집 사용'을 누르거나 창을 닫고 다시 넣어 주세요."
+    return f"{type(ex).__name__}: {ex}"
+
+
+def draft_fix(ex) -> str:
+    """공문 작성 실패 → 해결 방법 안내."""
+    s = str(ex)
+    rules = (
+        (("아이디와 패스워드", "비밀번호가 맞지", "아이디와 비밀번호를 입력"),
+         "홈넷 아이디·비밀번호를 확인해 주세요. [단지기본정보]에서 다시 넣고 [저장]합니다(한/영 키 확인)."),
+        (("VPN", "사내망"), "사내망(VPN)에 연결한 뒤 다시 [홈넷에 자동 작성]을 눌러 주세요."),
+        (("구성 요소",), "KODAS 파일이 손상되었습니다. 최신 KODAS.exe를 다시 받아 실행해 주세요."),
+        (("브라우저를 열지", "chrome", "Chrome", "session not created", "DevToolsActivePort"),
+         "크롬 브라우저를 열지 못했습니다. 크롬을 최신으로 업데이트하고, 열린 크롬 창을 모두 닫은 뒤 다시 해 주세요."),
+        (("기안 창이 닫혔", "no such window", "target window already closed", "invalid session id"),
+         "작성 중에 홈넷 기안 창(브라우저)이 닫혔습니다. 브라우저를 닫지 말고 다시 작성해 주세요."),
+        (("시간 초과", "대기 시간", "Timeout", "timeout"),
+         "홈넷 화면이 늦게 떠서 기다리다 멈췄습니다. 홈넷이 잘 열리는지 확인한 뒤 다시 해 주세요."),
+        (("찾지 못했습니다",), "홈넷 화면 모양이 바뀌었거나 다른 창이 가리고 있습니다. 홈넷 창의 팝업을 닫고 다시 해 주세요."),
+    )
+    for keys, fix in rules:
+        if any(k in s for k in keys):
+            return fix
+    return ("다시 한 번 해 보시고, 같은 오류가 나면 [브라우저로 미리보기]에서 본문을 복사해 직접 붙여 넣어 주세요.\n"
+            "이 창의 내용을 담당자에게 알려 주시면 원인을 고칠 수 있습니다.")
+
+
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -415,6 +478,10 @@ class App:
         self.explain_src = ""                             # 마지막으로 나눈 소명대상 엑셀 (저장하지 않음)
         self.explain_people: list | None = None           # 그 엑셀의 세대들 (내부결재 표 세대수)
         self.explain_fill: dict[str, tuple] = {}          # 안내문 → (세대들, 단지약칭) — 메모리에만 둔다
+        self.renewal_src = ""                             # 마지막으로 읽은 갱신계약 완료처리 엑셀 (저장하지 않음)
+        self.renewal_attach = ""                          # 갱신대상 엑셀로 만든 암호 붙임 파일(임시 폴더, 올린 뒤 지움)
+        self.result_counts: dict | None = None            # 소명결과 엑셀에서 센 수(14번 공문 표, 저장 안 함)
+        self.evict_names: list[str] = []                  # 세대마다 만든 해지·자진명도 안내문(선택안 사본) 이름
         self.option_vars: dict[str, tk.BooleanVar] = {}
         self.none_checked: dict[str, bool] = {}          # 서식별 '없음표시'(예: 소명대상 없음) 체크 (이번 실행 동안)
         self.area = "임대"                              # 시작 화면에서 고른 분야
@@ -451,13 +518,14 @@ class App:
         style.configure("Big.Accent.TButton", font=(ui_kit.FONT, 11, "bold"), padding=(18, 8))
         style.configure("Warn.TLabel", foreground="#b45309")
 
+        self.first_start = False        # 처음 켜서 단지기본정보를 아직 저장하지 않음
         self._build_menu()
         # 새 디자인: 왼쪽 메뉴 + 오른쪽 본문(처음 화면·서식 고르기·기본정보·작성 이력은 본문을 덮는다)
         import landing
         self.sidebar = landing.Sidebar(root, {"home": self._go_home, "write": self._show_write,
                                               "picker": self._show_picker, "history": self._show_history,
                                               "complex": self._show_complex, "settings": self._show_settings,
-                                              "mydocs": self._show_mydocs, "quality": self._quality_menu},
+                                              "mydocs": self._show_mydocs, "quality": self._quality_menu_locked},
                                        self.k, VERSION, profile=self._profile, on_profile=self._show_complex)
         self.sidebar.pack(side="left", fill="y")
         self.main = tk.Frame(root, bg=style.lookup("TFrame", "background") or "#fafafa")
@@ -472,6 +540,9 @@ class App:
         self._build_tab_design()        # 환경 설정: 디자인(색·글씨체) 고르기
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.after(100, self._drain)
+        self.scan_watcher = None
+        self._start_scan_lock()                 # 스캔파일 관리(상주 모드)가 설치돼 있으면 켜 둔다
+        root.after(1000, self._check_scan_flag)  # 아이콘 [설정 열기] → 스캔파일 관리하기 창
         try:                                    # 개인정보 원칙: 지난번에 남은 명단·진단 파일을 지운다
             for p in pii_guard.purge(paths.data_dir()):
                 self._log_file(f"개인정보 정리: {p}")
@@ -483,11 +554,11 @@ class App:
             self.nb.select(1)
         # 시작 화면(대시보드)을 맨 위에 덮는다
         logo = os.path.join(paths.bundle_dir(), "assets", "logo.png")
-        shortcuts = (("단지기본정보", "building", "blue", self._show_complex),
-                     ("서식 폴더 열기", "folder", "amber", lambda: os.startfile(paths.template_dir())),
+        shortcuts = (("서식 폴더 열기", "folder", "amber", lambda: os.startfile(paths.template_dir())),
                      ("나의 공문 업로드", "upload", "green", self._import_pdf),
                      ("사용 방법", "help", "violet", self._show_help),
-                     ("임대담당자 자격검증 기록하기", "list", "pink", self._verify_log))
+                     ("부가기능", "more", "teal", self._extras_menu),
+                     ("임대 담당자 업무기록", "list", "pink", self._work_records))
         self.landing = landing.Landing(self.main, self._enter_area, logo, VERSION, self._area_counts(),
                                        on_pick=self._pick_from_home,
                                        items=lambda: list(enumerate(self.templates)),
@@ -497,6 +568,7 @@ class App:
                                        on_more=lambda q: self._show_picker(query=q),
                                        todo=self._month_due, on_todo=self._open_due,
                                        on_todo_all=lambda: self._show_mydocs(tab=0),
+                                       on_todo_hide=self._hide_due,
                                        on_check=self._quality_check)
         # 새 공문 작성(서식 고르기) 화면: 분야 탭 + 모든 분야에서 비슷한 공문 찾기
         self.picker = landing.Picker(self.main, self._pick_template, self._go_home, logo,
@@ -506,10 +578,24 @@ class App:
                                                     lambda: os.startfile(paths.sub_dir("logs")))
         self._go_home()
         import tutorial
-        if not tutorial.seen():                 # 처음 켠 사람에게만 튜토리얼(다 보거나 건너뛰면 다시 안 뜸)
-            root.after(1500, self._tutorial)
+        if not tutorial.seen():                 # 처음 켠 사람: 단지기본정보를 넣고 [저장]하면 홈으로(사용자 요청 2026-12-04)
+            if self.cfg.get("담당자") and self.cfg.get("단지명"):
+                tutorial.mark_seen()            # 이미 넣은 사람(예전 자료를 가져온 경우)
+            else:
+                self._first_start()
         if getattr(sys, "frozen", False):     # 한 달마다 내 데이터 자동 백업(KODAS 데이터 밖 'KODAS 자동백업')
             root.after(8000, self._auto_backup)
+
+    def _toggle_autostart(self):
+        """[환경 설정 → 컴퓨터를 켜면 KODAS 자동으로 켜기] 체크를 바꾸면 바로 시작프로그램 바로가기를 만들거나 지운다."""
+        on = self.autostart_var.get()
+        try:
+            autostart.set_enabled(on)
+        except Exception as e:
+            self.autostart_var.set(autostart.enabled())
+            messagebox.showerror("자동 켜기", f"바꾸지 못했습니다.\n{e}", parent=self.root)
+            return
+        self.log("✅ 컴퓨터를 켜면 KODAS가 자동으로 켜집니다." if on else "⏹ 컴퓨터를 켜도 KODAS가 자동으로 켜지지 않습니다.")
 
     def _open_auto_backup(self):
         """[환경 설정 → 자동 백업 폴더 열기]"""
@@ -533,20 +619,44 @@ class App:
                 self.log(f"💾 한 달 자동 백업을 저장했습니다: {made}")
         threading.Thread(target=work, daemon=True).start()
 
+    # ================= 처음 시작 =================
+    def _first_start(self):
+        """처음 켰을 때: 단지기본정보 화면을 열고 그 입력만 튜토리얼로 안내한다(계정 → 단지 → 저장).
+        [저장] → 홈 + 사용 방법 안내 한 번으로 끝. 건너뛰기·Esc = 저장하지 않고 홈으로.
+        세 단계 모두 입력하는 단계라 KODAS 창을 막지 않는다(다른 PC에서 막힌 채 멈추던 일이 없게)."""
+        self.first_start = True
+        self._show_complex()
+        self.root.after(600, lambda: self.first_start and self.screen == "complex" and self._complex_title())
+        self.root.after(1200, lambda: self.first_start and self._tutorial(welcome=True))
+
+    def _first_saved(self):
+        import tutorial
+        self.first_start = False
+        tutorial.mark_seen()
+        if getattr(self, "tutorial_on", None):
+            self.tutorial_on.close()           # 닫으면서 홈으로 간다
+        else:
+            self._go_home()
+        self.root.update_idletasks()
+        messagebox.showinfo("KODAS", "저장했습니다.\n\n추가 기능 설명이 필요하시면 [사용 방법]을 확인하시기 바랍니다.",
+                            parent=self.root)
+
     # ================= 튜토리얼 =================
     TUTORIAL_PARTS = (     # [사용 방법] 기능별 튜토리얼 카드: (기능 = 튜토리얼 part, 카드 설명)
         ("단지기본정보 작성", "홈넷 계정·관리소·단지 정보\n처음 한 번 넣기"),
-        ("이달 작성해야 할 문서", "업무 추가·기한 넣기,\n남은 날짜별 글자 색"),
+        ("이달의 업무", "기한 빠른 순 할 일,\n남은 날짜별 글자 색"),
         ("나의 공문 작성", "내 업무 공문 넣기·달 바꾸기,\n체크·바로 작성"),
-        ("임대담당자 자격검증 기록하기", "탭별 기록표·행 추가,\n엑셀로 받기·올려 적용"),
+        ("임대 담당자 업무기록", "탭별 기록표·행 추가,\n엑셀로 받기·올려 적용"),
         ("공문 작성", "서식 고르기 → 빈칸 넣기\n→ 홈넷에 자동 작성"),
         ("품질평가서 작성", "① 초안 → ② 폴더링\n→ ③ 한글파일 (테스트중)"),
     )
 
-    def _tutorial(self, part: str = ""):
+    TUTORIAL_HIDDEN = {"나의 공문 작성"}   # 튜토리얼에서 뺀 기능(나의 공문·업무 일정표, 사용자 요청 2026-12-02)
+
+    def _tutorial(self, part: str = "", welcome: bool = False):
         """튜토리얼: 기능마다 화면을 직접 열고 설명할 자리를 차례로 강조한다.
-        part가 없으면(처음 시작) 단지기본정보 작성 → 이달 작성해야 할 문서 → 나의 공문 작성 →
-        임대담당자 자격검증 기록하기 → 공문 작성 차례로 모두. part가 있으면([사용 방법]에서 고른 기능) 그 기능만."""
+        welcome이면(처음 시작) 단지기본정보 입력 세 단계만. part가 없으면 단지기본정보 작성 → 이달의 업무 → 나의 공문 작성 →
+        임대 담당자 업무기록 → 공문 작성 차례로 모두. part가 있으면([사용 방법]에서 고른 기능) 그 기능만."""
         import tutorial
         from tutorial import canvas_box, widget_box
         if getattr(self, "tutorial_on", None):
@@ -559,8 +669,7 @@ class App:
 
         def go_home():
             close_verify()
-            if not self.landing.winfo_ismapped():
-                self._go_home()
+            self._go_home()       # 다른 화면(단지기본정보 등)이 덮고 있어도 처음 화면은 'mapped'라 늘 돌아간다
 
         def go_mydocs():
             close_verify()
@@ -673,16 +782,17 @@ class App:
             self._quality_win = w
             w.update_idletasks()
         steps = [
-            dict(part=A, title="바로가기 [단지기본정보]",
-                 text="여기를 누르면 단지기본정보 입력 화면이 열립니다.\n(왼쪽 아래 관리소 카드를 눌러도 열립니다)",
-                 go=go_home, box=lambda: canvas_box(self.landing, "sc:단지기본정보")),
-            dict(part=A, title="홈넷 계정",
-                 text="홈넷 아이디(사번)와 비밀번호를 넣습니다.\n공문을 홈넷에 자동으로 올릴 때 이 계정으로 로그인합니다.",
+            dict(part=A, title="[환경 설정] → 단지기본정보",
+                 text="왼쪽 [환경 설정]에서 [단지기본정보 열기]를 누르면 단지기본정보 입력 화면이 열립니다.\n"
+                      "(왼쪽 아래 관리소 카드를 눌러도 열립니다) [다음]을 누르면 열어 드립니다.",
+                 go=go_home, box=lambda: canvas_box(self.sidebar, "settings")),
+            dict(part=A, interact=True, title="홈넷 계정",
+                 text="담당자 이름과 홈넷 아이디(사번)·비밀번호를 넣습니다.\n공문을 홈넷에 자동으로 올릴 때 이 계정으로 로그인합니다.",
                  go=self._show_complex, box=lambda: widget_box(self.tut_acc)),
-            dict(part=A, title="우리 관리소·단지",
-                 text="관리소·단지명·담당자 등을 처음 한 번만 넣으면\n모든 공문의 빈칸에 자동으로 들어갑니다.",
+            dict(part=A, interact=True, title="우리 관리소·단지",
+                 text="단지명·전화번호·공급유형 등을 처음 한 번만 넣으면\n모든 공문의 빈칸에 자동으로 들어갑니다.",
                  box=lambda: widget_box(self.tut_info)),
-            dict(part=A, title="[저장]",
+            dict(part=A, interact=True, title="[저장]",
                  text="다 넣었으면 [저장]을 눌러 주세요. 저장해야 공문에 반영됩니다.",
                  box=lambda: widget_box(self.tut_save)),
 
@@ -693,9 +803,12 @@ class App:
                  text="줄 오른쪽 [📅 기한]을 눌러 언제까지인지 넣습니다.\n"
                       "· 일반 업무: 날짜 (예: 12-5)\n· 매월·분기별·정해진 달: 그 달 며칠까지 (예: 15, 말일)",
                  go=go_mydocs, box=first("due_links")),
-            dict(part=B, title="③ 이달 작성해야 할 문서",
+            dict(part=B, title="이달의 업무",
                  text="기한을 넣은 일이 홈 화면 오른쪽에 기한 빠른 순으로 나옵니다.\n"
-                      "남은 날짜에 따라 글자 색이 바뀌고, 체크해 끝낸 일은 사라집니다. 누르면 바로 작성 화면으로 갑니다.",
+                      "남은 날짜에 따라 글자 색이 바뀌고, 체크해 끝낸 일은 사라집니다. 누르면 바로 작성 화면으로 갑니다.\n"
+                      "예비입주자 관리의 계약 체결기한(계약일이 빈 세대)과 입주기한(계약일부터 한 달)도 함께 나옵니다.\n"
+                      "자격검증 기록의 갱신계약은 범정부 송신(요청일부터 7일)과 조사완료일 확인(송신부터 40일)이 나옵니다.\n"
+                      "✕를 누르면 홈에서만 숨기고, 아래 [모두 보기]에서 다시 볼 수 있습니다.",
                  go=go_home, box=lambda: canvas_box(self.landing, "todo"),
                  legend=[("기한 7일 전부터  —  노랑", "#c99700"), ("기한 3일 전부터  —  주황", "#ee7a00"),
                          ("기한이 지나면  —  빨강 (n일 지남)", "#d93025")]),
@@ -713,15 +826,17 @@ class App:
                  go=go_mydocs, box=first("nav")),
             dict(part=C, title="다 쓴 공문 체크",
                  text="다 쓴 공문은 체크합니다. 실수로 누르지 않게 '완료하실 건가요?'를 한 번 묻습니다.\n"
-                      "이름을 두 번 누르면 이름 고치기 · ▲▼ 순서 바꾸기 · ✕ 지우기",
+                      "줄에 마우스를 올리면 ✏ 이름 바꾸기 · ▲▼ 순서 바꾸기 · ✕ 지우기",
                  go=go_mydocs, box=first("checks")),
             dict(part=C, title="[✎ 작성]",
                  text="공문 줄의 [✎ 작성]을 누르면 그 공문 작성 화면으로 바로 갑니다.",
                  go=go_mydocs, box=first("open_links")),
 
-            dict(part=D, title="바로가기 [임대담당자 자격검증 기록하기]",
-                 text="주민등록 검증결과(갱신계약·주택정기·명의변경)를 기록하는 창이 열립니다.",
-                 go=go_home, box=lambda: canvas_box(self.landing, "sc:임대담당자 자격검증 기록하기")),
+            dict(part=D, title="바로가기 [임대 담당자 업무기록]",
+                 text="누르면 [자격검증 기록]과 [예비입주자 관리] 중에서 고릅니다.\n"
+                      "자격검증 기록은 주민등록 검증결과(갱신계약·주택정기·명의변경)를, "
+                      "예비입주자 관리는 해약 세대의 예비자 안내·계약·입주를 적습니다.",
+                 go=go_home, box=lambda: canvas_box(self.landing, "sc:임대 담당자 업무기록")),
             dict(part=D, title="탭별 기록표",
                  text="위 탭에서 갱신계약·주택정기·명의변경 등을 고르고 표에 적습니다.\n"
                       "칸을 두 번 누르거나 바로 글자를 치면 고치고, Enter·Tab으로 옮기면 곧바로 저장됩니다.",
@@ -846,9 +961,14 @@ class App:
                 messagebox.showinfo("사용 방법", "열려 있는 품질평가서 작성 창을 저장하고 닫은 뒤 다시 눌러 주세요.\n"
                                     "(튜토리얼이 그 창들을 직접 열어 보여 드립니다)", parent=self.root)
                 return
-        if part:                                   # [사용 방법]에서 고른 기능만
+        steps = [s for s in steps if s["part"] not in self.TUTORIAL_HIDDEN
+                 and not s.get("go") is go_mydocs]   # 나의 공문·업무 일정표 화면(업무 추가·기한) 단계도 뺀다
+        if welcome:                                # 처음 시작: 입력하는 단계만, 마지막 단추가 [저장]
+            steps = [s for s in steps if s["part"] == A and s.get("interact")]
+            steps[-1]["text"] = "다 넣었으면 [저장]을 눌러 주세요.\n저장하면 홈 화면으로 갑니다."
+        elif part:                                 # [사용 방법]에서 고른 기능만
             steps = [s for s in steps if s["part"] == part]
-        else:                                      # 처음 시작 튜토리얼은 다섯 기능(품질평가는 테스트 중이라 뺀다)
+        else:                                      # [처음부터 전체 보기]는 다섯 기능(품질평가는 테스트 중이라 뺀다)
             steps = [s for s in steps if s["part"] != Q]
         if not steps:
             return
@@ -857,8 +977,10 @@ class App:
             close_verify()
             q_close()
             self.tutorial_on = None
+            self.first_start = False
             self._go_home()
-        self.tutorial_on = tutorial.Tutorial(self.root, steps, on_close=closed)
+        self.tutorial_on = tutorial.Tutorial(self.root, steps, on_close=closed,
+                                             finish=("저장  ✓", self._save_account) if welcome else None)
 
     # ================= 시작 화면 · 분야 =================
     def _area_counts(self) -> dict:
@@ -868,12 +990,55 @@ class App:
         return counts
 
     def _month_due(self) -> list:
-        """홈 [이달 작성해야 할 문서]: 나의 공문·업무 일정표(와 내가 만든 일정표)에서 기한을 넣은 이달 일."""
+        """홈 [이달의 업무]: 나의 공문·업무 일정표(와 내가 만든 일정표)에서 기한을 넣은 이달 일 +
+        예비입주자 관리의 계약 체결기한·입주기한(사용자 요청 2026-12-03) +
+        자격검증 기록의 범정부 송신·조사완료일 확인(2026-12-04). 기한 빠른 순."""
+        import todo_hidden
+        import verify_log
+        import waitlist
         import work_schedule
-        return work_schedule.month_due()
+        out = []
+        for get in (work_schedule.month_due, lambda: waitlist.month_due(waitlist.load()),
+                    lambda: verify_log.month_due(verify_log.store_load())):
+            try:
+                out += get()
+            except Exception as ex:          # 한쪽 파일이 깨졌어도 다른 쪽은 보여 준다
+                self.log(f"⚠️ 이달의 업무를 읽지 못했습니다 — {type(ex).__name__}")
+        return todo_hidden.mark(sorted(out, key=lambda x: x["date"]))
+
+    def _hide_due(self, item, on: bool):
+        """이달의 업무 카드의 ✕(숨기기)와 [모두 보기]의 '다시 보이기'. 일정표·예비입주자 기록은 그대로 둔다."""
+        import todo_hidden
+        try:
+            todo_hidden.set_hidden(item, on)
+        except OSError as ex:
+            messagebox.showerror("이달의 업무", f"저장하지 못했습니다.\n{ex}", parent=self.root)
+            return
+        self.log(f"이달의 업무: 한 건을 {'홈에서 숨겼습니다(모두 보기에서 볼 수 있습니다)' if on else '다시 보이게 했습니다'}")
+        self._home_changed()
+
+    def _home_changed(self):
+        """예비입주자 표를 고치면 홈 '이달의 업무'를 잠깐 뒤 한 번만 다시 그린다."""
+        if getattr(self, "_home_job", None):
+            self.root.after_cancel(self._home_job)
+
+        def run():
+            self._home_job = None
+            self.landing.refresh()
+        self._home_job = self.root.after(400, run)
 
     def _open_due(self, item):
-        """이달 작성해야 할 문서를 누르면: 공문이면 그 서식 작성 화면, 업무면 일정표."""
+        """이달의 업무를 누르면: 공문이면 그 서식 작성 화면, 업무면 일정표."""
+        if item.get("rec") is not None:            # 예비입주자 관리: 그 세대의 계약일·입주일 칸으로
+            self._waitlist()
+            win = getattr(self, "_wait_win", None)
+            if win is not None and win.winfo_exists():
+                win.after(80, lambda: win.winfo_exists() and win.goto(item["rec"], item["col"]))
+            return
+        if item.get("verify"):                     # 자격검증 기록: 갱신계약 탭의 그 줄·그 칸으로
+            self._verify_log()
+            self._verify_win.goto(item["verify"])
+            return
         if item["task"].get("tpl") and item["board"] == "나의 공문·업무 일정표":
             self._mydocs_open(item["task"])
         else:
@@ -916,8 +1081,18 @@ class App:
 
     def _set_write_title(self):
         """공문 작성 화면 맨 위 제목: 고른 서식 이름(예: 14. 갱신계약 입주자격심사 소명결과)."""
-        self.header_title.config(text=self.current.label if self.current is not None
+        self.header_title.config(text=self._label(self.current) if self.current is not None
                                  else f"공문 작성  ·  {self.area}")
+
+    def _label(self, t) -> str:
+        """서식 고르기 화면과 같은 번호를 붙인 이름(예: 02. 갱신계약 사전서류 제출 안내(국민임대))."""
+        import landing
+        try:
+            i = self.templates.index(t)
+        except ValueError:
+            return t.label
+        nos = landing.display_numbers([(n, x) for n, x in enumerate(self.templates) if x.area == t.area])
+        return landing.numbered_label(nos.get(i), t)
 
     def _go_home(self):
         if self.edit_mode:
@@ -1045,12 +1220,13 @@ class App:
         f.add_command(label="나의 공문 업로드 (PDF → 서식)…", command=self._import_pdf)
         f.add_command(label="홈넷 대장 문서 받기 (PDF·첨부·서식)…", command=self._collect_docs)
         f.add_command(label="받은 대장 문서 폴더 열기", command=lambda: os.startfile(paths.sub_dir("수집")))
-        f.add_command(label="품질평가서 작성…", command=self._quality_menu)
+        f.add_command(label="품질평가서 작성…", command=self._quality_menu_locked)
         f.add_command(label="자격검증 기록…", command=self._verify_log)
+        f.add_command(label="예비입주자 관리…", command=self._waitlist)
         f.add_command(label="임대업무 일정표…", command=self._schedule)
         f.add_separator()
-        f.add_command(label="내 데이터 내려받기 (설정·서식·기록 → zip)…", command=self._export_data)
-        f.add_command(label="내 데이터 등록하기 (내려받은 zip → 이 KODAS)…", command=self._import_data)
+        f.add_command(label="데이터 가져오기 (저장한 zip → 이 KODAS)…", command=self._import_data)
+        f.add_command(label="데이터 저장하기 (설정·서식·기록 → zip)…", command=self._export_data)
         f.add_separator()
         f.add_command(label="작업 기록 폴더 열기", command=lambda: os.startfile(paths.sub_dir("logs")))
         f.add_command(label="저장된 계정 지우기 (담당자가 바뀔 때)", command=self._clear_accounts)
@@ -1097,12 +1273,18 @@ class App:
         b.bind("<Leave>", lambda _e: b.config(bg=ORANGE))
         return b
 
+    def _complex_title(self):
+        self.header_title.config(text="처음 시작  ·  단지기본정보를 넣고 [저장]을 눌러 주세요" if self.first_start
+                                 else "환경 설정  ·  단지기본정보")
+
     def _show_complex(self):
         """단지기본정보(감춰 둔 ① 탭: 관리소·단지·평형·업체·계정·결재정보). [뒤로가기]로 돌아온다."""
         self._hide_overlays()
         self.nb.select(0)
-        self.header_title.config(text="단지기본정보")
+        self._complex_title()
         self._nav("complex")
+        if getattr(self, "sidebar", None) is not None:      # 단지기본정보는 환경 설정 안의 기능(2026-12-02)
+            self.sidebar.set_active("settings")
 
     def _show_settings(self):
         """환경 설정: 공문작성기 디자인(색 묶음 5가지 · 글씨체)을 고른다."""
@@ -1224,7 +1406,7 @@ class App:
     # ================= ① 단지기본정보 (예전 '환경 설정' + '단지기본정보' 창을 합친 화면) =================
     # 관리소명·단지명·단지약칭은 '단지명' 한 칸으로, 임대유형·공급유형은 '공급유형' 한 칸으로 받는다.
     # 단지 항목 중 화면에 따로 두지 않고 위 칸에서 만들어 넣는 것들:
-    COMPLEX_SHARED = ("관리소명", "단지명", "단지약칭", "공급유형")
+    COMPLEX_SHARED = ("관리소명", "단지명", "단지약칭", "공급유형", "주거행복지원센터")
 
     def _scroll_area(self, parent):
         """세로로 긴 화면을 위한 스크롤 영역. 안쪽 Frame을 돌려준다."""
@@ -1277,6 +1459,8 @@ class App:
         self.info_entries = {}
         r = 0
         for key, label, hint in INFO_FIELDS:
+            if key == "담당자":       # 담당자 이름은 계정 칸 맨 위(사번 위)에 둔다(사용자 요청 2026-12-03)
+                continue
             if key == "임대유형":     # 공급유형(고르는 칸) — 계약특수조건과 {단지:공급유형}에 같이 쓴다
                 ttk.Label(info, text=label).grid(row=r, column=0, sticky="e", padx=8, pady=3)
                 cb = ttk.Combobox(info, values=RENT_TYPES, state="readonly", width=10)
@@ -1293,6 +1477,7 @@ class App:
             self.info_entries[key].bind("<KeyRelease>", lambda _e: self._refresh())
             r += 1
             if key == "단지명":      # 단지명에서 자동으로 만든 관리소명·약칭을 바로 보여 준다
+                self._complex_suggest(info, r - 1)
                 self.derived_label = ttk.Label(info, foreground=ACCENT)
                 self.derived_label.grid(row=r, column=1, columnspan=2, sticky="w", padx=4, pady=(0, 4))
                 self.info_entries[key].bind("<KeyRelease>", lambda _e: self._show_derived(), add="+")
@@ -1305,47 +1490,67 @@ class App:
             self.complex_entries[key] = self._row(info, r, label, cx.get(key, ""), hint=hint)
             r += 1
 
-        types = ttk.LabelFrame(body, text="평형(전용면적 ㎡)과 세대수")
-        types.pack(fill="x", padx=10, pady=4)
-        auto = ttk.Frame(types)        # 평형·세대수 옆: WISE 임대조건에서 읽어 채우기
+        fold = ttk.Frame(body)                       # 단지 정보 아래(평형·결재정보·계좌·업체)는 접어 둔다
+        fold.pack(fill="x", padx=10, pady=(6, 4))
+        more = ttk.Frame(body)
+        head = ttk.Label(fold, cursor="hand2", foreground=ACCENT, font=FONT_B)
+        head.pack(side="left")
+
+        def toggle(_e=None, show=None):
+            show = not more.winfo_ismapped() if show is None else show
+            if show:
+                more.pack(fill="x", padx=10, after=fold)
+            else:
+                more.pack_forget()
+            head.config(text=("▼ " if show else "▶ ") + "평형·세대수 · 결재정보 기본값 · 계좌·업체 "
+                             + ("(눌러서 접기)" if show else "(눌러서 펼쳐 입력하기)"))
+        head.bind("<Button-1>", toggle)
+        toggle(show=False)
+        self._fold_more = toggle
+        types = ttk.LabelFrame(more, text="평형(전용면적 ㎡)과 세대수")
+        types.pack(fill="x", pady=4)
+        auto = ttk.Frame(types)        # 평형·세대수 옆: WISE 임대조건관리 엑셀로 채우기
         auto.grid(row=0, column=9, rowspan=3, sticky="nw", padx=(16, 8), pady=3)
         self._orange_button(auto, "면적 자동으로 작성하기", self._open_onetouch).pack(anchor="w")
         ttk.Label(auto, foreground="#777", justify="left",
-                  text="WISE 임대조건에서\n평형·세대수를 읽어 채웁니다").pack(anchor="w", pady=(4, 0))
+                  text="WISE 임대조건관리 엑셀을\n넣으면 평형(전용면적)·\n세대수를 채웁니다").pack(anchor="w", pady=(4, 0))
         self.type_add_btn = ttk.Button(auto, text="➕ 평형 추가", command=self._add_type)
         self.type_add_btn.pack(anchor="w", pady=(8, 0))
         self.types_box, self.types_auto, self.type_n = types, auto, 0
         for i in range(1, complex_info.type_count(cx) + 1):
             self._add_type_row(cx.get(f"평형{i}", ""), cx.get(f"평형{i}세대수", ""))
 
-        accf = ttk.LabelFrame(body, text="계좌·업체")
-        accf.pack(fill="x", padx=10, pady=4)
+        accf = ttk.LabelFrame(more, text="계좌·업체")
+        accf.pack(fill="x", pady=4)
         for i, (key, label, _, hint) in enumerate(complex_info.ACCOUNT):
             self.complex_entries[key] = self._row(accf, i, label, cx.get(key, ""), hint=hint)
 
 
         acc = ttk.LabelFrame(body, text="계정 (홈넷 로그인에 씁니다)")
-        acc.pack(fill="x", padx=10, pady=(8, 4), before=info)     # 계정·결재정보는 맨 위
+        acc.pack(fill="x", padx=10, pady=(8, 4), before=info)     # 계정 바로 아래 단지 정보
         self.tut_acc = acc
-        self.homnet_id = self._row(acc, 0, "홈넷 아이디(사번)", c.get("homnet_id", ""))
-        self.homnet_pw = self._row(acc, 1, "홈넷 비밀번호", c.get("homnet_pw", ""), secret=True)  # 칠 때 한 글자씩 보임
+        _k, _label, _hint = next(f for f in INFO_FIELDS if f[0] == "담당자")
+        self.info_entries["담당자"] = self._row(acc, 0, _label, c.get("담당자", ""), hint=_hint)
+        self.info_entries["담당자"].bind("<KeyRelease>", lambda _e: self._refresh())
+        self.homnet_id = self._row(acc, 1, "홈넷 아이디(사번)", c.get("homnet_id", ""))
+        self.homnet_pw = self._row(acc, 2, "홈넷 비밀번호", c.get("homnet_pw", ""), secret=True)  # 칠 때 한 글자씩 보임
         # VPN 계정 칸은 두지 않는다: VPN(사내망)·홈넷에 먼저 접속·로그인한 뒤 작성한다(값은 늘 빈칸)
         self.vpn_id, self.vpn_pw = ttk.Entry(acc), ttk.Entry(acc)
         ttk.Label(acc, foreground="#c62828", font=FONT_B, justify="left",
                   text="※ 홈넷에 먼저 로그인한 뒤 공문을 작성해 주세요. (사무실 밖에서는 VPN 접속 → 홈넷 로그인)"
-                  ).grid(row=2, column=0, columnspan=3, sticky="w", padx=8, pady=(4, 2))
+                  ).grid(row=3, column=0, columnspan=3, sticky="w", padx=8, pady=(4, 2))
         self.remember = tk.BooleanVar(value=bool(c.get("remember", True)))
         ttk.Checkbutton(acc, text="이 PC에 계정 기억하기 (암호화 저장)",
-                        variable=self.remember).grid(row=4, column=1, sticky="w", padx=4, pady=3)
+                        variable=self.remember).grid(row=5, column=1, sticky="w", padx=4, pady=3)
         st = ttk.Frame(acc)
-        st.grid(row=5, column=1, columnspan=2, sticky="w", padx=4, pady=(2, 6))
+        st.grid(row=6, column=1, columnspan=2, sticky="w", padx=4, pady=(2, 6))
         self.net_status = tk.StringVar(value="● 사내망 연결: 확인 전")
         self.net_label = ttk.Label(st, textvariable=self.net_status, font=FONT_B, foreground="#888")
         self.net_label.pack(side="left")
         ttk.Button(st, text="연결 상태 확인", command=self._check_tunnel).pack(side="left", padx=10)
 
-        doc = ttk.LabelFrame(body, text="결재정보 기본값")
-        doc.pack(fill="x", padx=10, pady=4, before=info)
+        doc = ttk.LabelFrame(more, text="결재정보 기본값")
+        doc.pack(fill="x", pady=4, before=accf)
         ttk.Label(doc, text="공개여부").grid(row=0, column=0, sticky="e", padx=8, pady=3)
         self.public_type = ttk.Combobox(doc, values=homnet_draft.PUBLIC_TYPES, state="readonly", width=10)
         self.public_type.set(c.get("public_type", "비공개"))
@@ -1397,11 +1602,60 @@ class App:
         import onetouch_view
         onetouch_view.open_dialog(self)
 
+    # ---- 단지명: 지사 조직도의 단지 목록에서 고르기(사용자 요청 2026-12-02) ----
+    def _complex_items(self) -> list:
+        import complex_list
+        if getattr(self, "_complex_cache", None) is None:
+            self._complex_cache = complex_list.load(paths.data_dir(), os.path.join(paths.bundle_dir(), "assets"))
+        return self._complex_cache
+
+    def _complex_suggest(self, info, r):
+        """단지명 칸: 글자를 치면 맞는 단지 목록, 고르면 전화번호·임대유형·총세대수를 채운다."""
+        import complex_list
+        e = self.info_entries["단지명"]
+        if not self._complex_items():
+            return
+
+        def show(d):
+            bits = [d.get("임대유형", ""), f"{d['세대수']}세대" if d.get("세대수") else "", d.get("전화번호", "")]
+            return f"{d['단지명']}    {' · '.join(b for b in bits if b)}    ({d.get('지사', '')})"
+        self._cx_suggest = ui_kit.Suggest(e, lambda t: complex_list.search(self._complex_items(), t), show,
+                                          self._pick_complex, rows=12, width=520)
+        for w in info.grid_slaves(row=r, column=2):      # 설명 글자를 '목록 열기' 단추로
+            w.configure(foreground=ACCENT, cursor="hand2")
+            w.bind("<Button-1>", lambda _e: (e.focus_set(), self._cx_suggest.open(everything=True)))
+        e.bind("<Button-1>", lambda _e: e.after(10, lambda: (not e.get().strip())
+                                               and self._cx_suggest.open(everything=True)), add="+")
+
+    def _pick_complex(self, d: dict):
+        def put(w, v):
+            w.delete(0, "end")
+            w.insert(0, v)
+        put(self.info_entries["단지명"], d["단지명"])
+        done = []
+        if d.get("전화번호"):
+            put(self.info_entries["전화번호"], d["전화번호"])
+            done.append(f"전화 {d['전화번호']}")
+        rt = d.get("임대유형", "")
+        if rt in RENT_TYPES:
+            self.info_entries["임대유형"].set(rt)
+            done.append(rt)
+        if d.get("세대수") and "총세대수" in self.complex_entries:
+            put(self.complex_entries["총세대수"], str(d["세대수"]))
+            done.append(f"{d['세대수']}세대")
+        self._show_derived()
+        self._refresh()
+        if done:
+            self.derived_label.config(text=self.derived_label.cget("text") +
+                                      f"\n✓ 조직도에서 채움: {' · '.join(done)} (다르면 고쳐 쓰세요)")
+        self.log(f"단지 목록에서 고름: {d['단지명']} — {' · '.join(done) or '채울 값 없음'}")
+
     def _show_derived(self):
         name = self.info_entries["단지명"].get().strip()
         self.derived_label.config(
             text=f"→ 관리소명: {complex_info.office_name(name)}   ·   단지 약칭: {complex_info.short_name(name)}"
-            if name else "→ 관리소명·단지 약칭은 단지명으로 자동으로 만듭니다")
+                 f"\n→ 주거행복지원센터: {complex_info.center_name(name)}"
+            if name else "→ 관리소명·단지 약칭·주거행복지원센터는 단지명으로 자동으로 만듭니다")
 
     def _complex_values(self) -> dict:
         """화면의 단지 항목 + 단지명·공급유형에서 만든 값 → settings.json의 complex_info."""
@@ -1411,6 +1665,7 @@ class App:
         out["단지명"] = name
         out["관리소명"] = complex_info.office_name(name)
         out["단지약칭"] = complex_info.short_name(name)
+        out["주거행복지원센터"] = complex_info.center_name(name)
         out["공급유형"] = info.get("임대유형", "") or (self.cfg.get("complex_info") or {}).get("공급유형", "")
         return out
 
@@ -1424,11 +1679,29 @@ class App:
             e.delete(0, "end")
             e.insert(0, d.get(k, ""))
 
+    def _apply_types(self):
+        """단지기본정보의 평형이 바뀌었으면 지금 열어 둔 공문의 형별 체크칸도 바로 바꾼다."""
+        for label, e in (getattr(self, "text_widgets", None) or {}).items():
+            if not isinstance(e, ChoiceBox) or not e.winfo_exists():
+                continue
+            new = next((o[label] for o in (d.input_options() for d in e.docs) if label in o), [])
+            if new != [o for o, _v in e.vars]:
+                e.set_options(new)
+
     def _save_account(self):
-        """[저장]: 저장만 하고 화면은 그대로 둔다."""
-        self._save_settings()
+        """[저장]: 저장만 하고 화면은 그대로 둔다(처음 시작할 때만 홈으로 간다)."""
+        if not self._save_settings():
+            messagebox.showerror("저장", "저장하지 못했습니다. 아래 진행 상황의 글을 확인해 주세요.",
+                                 parent=getattr(getattr(self, "tutorial_on", None), "card", None) or self.root)
+            return
         self.log("✅ 단지기본정보를 저장했습니다. 모든 서식에 자동으로 들어갑니다.")
         self._refresh()
+        win = getattr(self, "_wait_win", None)
+        if getattr(self, "_types_for_wait", False) and win is not None and win.winfo_exists() and win._types():
+            self._types_for_wait = False          # 예비입주자 관리에서 평형을 넣으러 왔으면 표로 돌아간다
+            win.types_saved()
+        if self.first_start:
+            self._first_saved()
 
     def _check_tunnel(self):
         import session
@@ -1448,10 +1721,11 @@ class App:
         v["관리소"] = complex_info.office_name(v.get("단지명", ""))     # {관리소}: 단지명으로 만든다
         return v
 
-    def _save_settings(self):
+    def _save_settings(self) -> bool:
         if getattr(self, "complex_entries", None):
             self.cfg["complex_info"] = self._complex_values()
             dtpl.set_complex(complex_info.resolve(self.cfg["complex_info"]))
+            self._apply_types()
         values = {"vpn_id": self.vpn_id.get(), "vpn_pw": self.vpn_pw.get(),
                   "homnet_id": self.homnet_id.get(), "homnet_pw": self.homnet_pw.get(),
                   "public_type": self.public_type.get(), "closed_grades": self.closed.get().strip(),
@@ -1467,22 +1741,29 @@ class App:
                   "quality_ledger_year": self.cfg.get("quality_ledger_year"),
                   "quality_my_items": self.cfg.get("quality_my_items", {}),
                   "quality_custom_folder": self.cfg.get("quality_custom_folder", ""),   # 내가 만든 폴더링
+                  "quality_check_xlsx": self.cfg.get("quality_check_xlsx", ""),         # 품질평가 체크하기 평가표
                   "file_pws": self.cfg.get("file_pws", []),              # 품질평가 폴더링: 첨부 비밀번호(암호화)
                   "quality_chief": self.cfg.get("quality_chief", ""),    # 품질평가 한글파일: 소장명
                   "wise_complex": self.cfg.get("wise_complex", ""),      # 품질평가 WISE 캡처: 단지코드
                   "wise_basic_complexes": self.cfg.get("wise_basic_complexes"),
                   "quality_app_imported": self.cfg.get("quality_app_imported", False),   # 품질평가서 작성기 설정 가져옴
                   "call_days": self.cfg.get("call_days", 10),             # 자격검증 기록: 소명기간(일)
+                  "scan_lock": self.cfg.get("scan_lock", {}),            # 스캔파일 관리(폴더·암호는 암호화)
+                  "scan_resident_moved": self.cfg.get("scan_resident_moved", False),   # 상주 모드로 한 번 옮김
+                  "권리의무승계": self.cfg.get("권리의무승계", {}),          # 관리소 주소·형별현황·저장 폴더(개인정보 없음)
                   "wise_region": self.cfg.get("wise_region", ""),        # 원터치 자동작성의 WISE 지역본부   # 담당자별 [내 항목 고르기]
                   "quality_extra_xlsx_list": self.cfg.get("quality_extra_xlsx_list")
                   or ([self.cfg["quality_extra_xlsx"]] if self.cfg.get("quality_extra_xlsx") else []),   # 근거 보태기(최대 5개)
                   **self._info_values()}
+        ok = True
         try:
             settings_store.save(values, self.remember.get())
         except Exception as ex:
+            ok = False
             self.log(f"⚠️ 설정 저장 실패: {ex}")
         if getattr(self, "sidebar", None) is not None:
             self.sidebar.refresh()
+        return ok
 
     # ================= ② 공문 작성 =================
     def _build_tab_write(self):
@@ -1607,6 +1888,13 @@ class App:
         opt_dir = os.path.join(folder, dtpl.OPTION_DIR)
         opts, opt_errors = dtpl.load_all(opt_dir) if os.path.isdir(opt_dir) else ([], [])
         self.option_docs = {x.file_name: x for x in opts}
+        # 선택안 이름이 목록의 서식이면(예: 18_갱신계약 체결 촉구안내) 그 서식의 사본을 선택안으로 쓴다.
+        # 사본이라 목록에서 그 서식을 따로 고를 때는 선택안으로 취급되지 않는다.
+        by_name = {x.file_name: x for x in self.templates}
+        for t in self.templates:
+            for n in t.options:
+                if n not in self.option_docs and n in by_name:
+                    self.option_docs[n] = copy.copy(by_name[n])
         for e in errors + first_errors + opt_errors:
             self.log(f"⚠️ 서식을 읽지 못했습니다 — {e}")
         self.log(f"서식 {len(self.templates)}개를 불러왔습니다. ({folder})")
@@ -1641,7 +1929,7 @@ class App:
             key = (t.cycle, t.bundle or t.group)     # 묶음(갱신계약·예비입주자 …)이 있으면 묶음으로
             if key not in groups:
                 groups[key] = self.tree.insert(sections[t.cycle], "end", text=f"📁 {key[1]}", open=True)
-            self.tree.insert(groups[key], "end", iid=str(i), text=t.label)
+            self.tree.insert(groups[key], "end", iid=str(i), text=self._label(t))
         for sec in sections.values():           # 비어 있는 묶음은 감춘다(검색 결과 등)
             if not self.tree.get_children(sec):
                 self.tree.delete(sec)
@@ -1657,6 +1945,11 @@ class App:
             self._toggle_edit()
         self.current = t
         self.proof_on = False
+        if self.renewal_attach:            # 다른 서식으로 옮기면 붙임 파일(개인정보 임시 파일)은 뺀다
+            pii_guard.remove(self.renewal_attach)
+            self.renewal_attach = ""
+        self.result_counts = None
+        self._clear_evict_docs()              # 소명결과 해지 안내문(세대마다)은 그 엑셀과 함께 뺀다
         self._set_write_title()
         self._build_inputs()
         self._refresh()
@@ -1676,11 +1969,13 @@ class App:
 
     # ---------- 선택안(2안·3안 …) ----------
     def _picked_options(self, t: dtpl.Template) -> list[dtpl.Template]:
-        if self._none(t):                       # 소명대상 없음이면 안내문(선택안)을 쓰지 않는다
+        if self._none(t) or t.options_hidden:   # 소명대상 없음·선택안 가림이면 안내문(선택안)을 쓰지 않는다
             return []
+        if explain_result.is_result_attach(t.attach_excel):   # 소명결과: 세대마다 만든 해지 안내문
+            return [self.option_docs[n] for n in getattr(self, "evict_names", []) if n in self.option_docs]
         names = self.option_pick.get(t.file_name)
-        if names is None:                       # 처음에는 첫 번째 선택안만 체크
-            names = t.options[:1]
+        if names is None:                       # 처음에는 첫 번째 선택안만 체크(단추로 붙이는 서식은 안 붙임)
+            names = [] if t.option_button else t.options[:1]
         return [self.option_docs[n] for n in t.options if n in names and n in self.option_docs]
 
     def _none(self, t: dtpl.Template) -> bool:
@@ -1706,23 +2001,205 @@ class App:
             return self.option_uploads.get(d.file_name, "")
         return self.upload_path
 
+    def _build_option_button(self, parent, row: int, t: dtpl.Template) -> int:
+        """'선택안버튼:' 서식: 완료처리 엑셀을 올리면 세대수를 넣고, 미갱신 세대가 있으면 선택안(2안)을 붙인다."""
+        if explain_result.is_result_attach(t.attach_excel):
+            return self._build_evict_option(parent, row, t)
+        self._help("[📎 갱신계약 완료처리 엑셀]: WISE 갱신계약완료처리 엑셀(열려 있으면 그 화면 값)을 읽어 "
+                   "표의 자동·서면·갱신완료 세대수를 넣고, 갱신완료 세대를 뺀 나머지(미갱신) 세대를 "
+                   f"2안 {t.option_button} 수신자로 넣습니다(미갱신 세대가 있을 때만 2안을 붙입니다).")
+        picked = [d.file_name for d in self._picked_options(t)]
+        bar = tk.Frame(parent, background=UPLOAD_BG, highlightthickness=2, highlightbackground=UPLOAD_LINE,
+                       padx=8, pady=6)
+        bar.grid(row=row, column=0, columnspan=6, sticky="we", padx=8, pady=(6, 4))
+        ttk.Button(bar, text="📎 갱신계약 완료처리 엑셀", style="Accent.TButton",
+                   command=self._pick_renewal_done).pack(side="left")
+        if self.renewal_src:
+            tk.Label(bar, text=f"✅ {os.path.basename(self.renewal_src)}", foreground="#1a7f37",
+                     background=UPLOAD_BG, font=FONT_B).pack(side="left", padx=6)
+        tk.Label(bar, text="WISE 갱신완료처리에서 엑셀파일 다운받아 넣으세요\n"
+                           "(갱신완료세대를 제외한 나머지는 미갱신으로 촉구 안내문 만들어드립니다.)",
+                 foreground=UPLOAD_FG, background=UPLOAD_BG, font=FONT_B, justify="left").pack(
+            side="left", padx=(10, 0))
+        row += 1
+        for name in picked:
+            doc = self.option_docs[name]
+            box = ttk.Frame(parent)
+            box.grid(row=row, column=0, columnspan=6, sticky="w", padx=12, pady=(3, 0))
+            ttk.Label(box, text=f"{picked.index(name) + 2}안", width=4, foreground=ACCENT,
+                      font=FONT_B).pack(side="left")
+            ttk.Label(box, text=doc.label.split(". ", 1)[-1], font=FONT_B).pack(side="left")
+            row += 1
+            sub = tk.Frame(parent, background=UPLOAD_BG, highlightthickness=2, highlightbackground=UPLOAD_LINE,
+                           padx=8, pady=4)
+            sub.grid(row=row, column=0, columnspan=6, sticky="w", padx=(60, 8), pady=(0, 6))
+            tk.Label(sub, text="📎 수신자 엑셀", font=FONT_B, foreground=UPLOAD_FG,
+                     background=UPLOAD_BG).pack(side="left")
+            ttk.Button(sub, text="📎 고르기", style="Accent.TButton",
+                       command=lambda n=name: self._pick_option_upload(n)).pack(side="left", padx=6)
+            path = self.option_uploads.get(name, "")
+            if path:
+                n = self.option_counts.get(name)
+                tk.Label(sub, text=f"✅ {os.path.basename(path)}" + (f" ({n}세대)" if n is not None else ""),
+                         foreground="#1a7f37", background=UPLOAD_BG, font=FONT_B).pack(side="left")
+            else:
+                tk.Label(sub, text="⚠ 완료처리 엑셀을 올리거나 수신자 엑셀을 골라 주세요", foreground="#b45309",
+                         background=UPLOAD_BG, font=FONT_B).pack(side="left")
+            row += 1
+        return row
+
+    def _build_evict_option(self, parent, row: int, t: dtpl.Template) -> int:
+        """14번 소명결과: 퇴거대상 세대마다 해지·자진명도 안내문 한 장씩(2안, 3안 …), 수신자는 그 세대 하나."""
+        self._help("해지·자진명도 안내: 소명결과 엑셀의 주택소유 Y · 소득 150% 초과 · 총자산 초과 · 자동차 초과 세대마다 "
+                   "안내문을 한 장씩 만들고 그 세대('동 호 입주자 귀하')만 수신자로 넣습니다. 없으면 1안만 작성합니다.")
+        picked = self._picked_options(t)
+        if not picked:
+            msg = ("퇴거대상 세대가 없어 1안만 작성합니다" if self.result_counts is not None
+                   else "소명결과 엑셀을 넣으면 퇴거대상 세대마다 해지·자진명도 안내문(2안부터)을 붙입니다")
+            ttk.Label(parent, text="2안 없음 — " + msg, foreground=UPLOAD_FG, font=FONT_B).grid(
+                row=row, column=0, columnspan=6, sticky="w", padx=12, pady=(3, 4))
+            return row + 1
+        for i, doc in enumerate(picked):
+            box = ttk.Frame(parent)
+            box.grid(row=row, column=0, columnspan=6, sticky="w", padx=12, pady=(2, 2))
+            ttk.Label(box, text=f"{i + 2}안", width=4, foreground=ACCENT, font=FONT_B).pack(side="left")
+            ttk.Label(box, text=doc.title, font=FONT_B).pack(side="left")
+            ttk.Label(box, text=f"  ✅ {getattr(doc, 'evict_unit', '')} 입주자", foreground="#1a7f37",
+                      font=FONT_B).pack(side="left")
+            row += 1
+        return row
+
+    EVICT_KIND_DOC = {"주택": "8_", "소득총자산": "9_", "자동차": "10_"}
+
+    def _clear_evict_docs(self):
+        """소명결과 해지 안내문(세대마다 만든 안)과 그 수신자 임시 파일을 뺀다."""
+        for n in getattr(self, "evict_names", []):
+            self._drop_explain_file(n)
+            self.option_uploads.pop(n, None)
+            self.option_counts.pop(n, None)
+            self.option_docs.pop(n, None)
+        self.evict_names = []
+
+    def _set_evict_option(self, t: dtpl.Template, hs: list) -> str:
+        """퇴거대상 세대마다 해지 안내문 한 장(선택안 사본, 수신자 = 그 세대). 돌려주는 값: 안내 글."""
+        self._clear_evict_docs()
+        prefix = self._complex_values().get("단지약칭", "")
+        targets = explain_result.evict_targets(hs)
+        made = []
+        for h in targets:
+            base_name = next((n for n in t.options if n.startswith(self.EVICT_KIND_DOC[h.evict_kind])), "")
+            base = self.option_docs.get(base_name)
+            if base is None:
+                continue
+            who = [explain_list.Household(no=h.no, name="입주자", dong=h.dong, ho=h.ho, complex=h.complex)]
+            pii_guard.check_upload([p.receiver(prefix) for p in who])   # 주민번호·전화번호가 섞이면 멈춘다
+            doc = copy.copy(base)
+            unit = f"{h.dong}동 {h.ho}호"
+            doc.path = os.path.join(os.path.dirname(base.path), f"{base.file_name} ({h.dong}-{h.ho}).txt")
+            doc.evict_unit = unit
+            doc.extra_values = {dtpl.RECORD_PREFIX + "초과내용": h.over_text()}
+            name = doc.file_name
+            self.option_docs[name] = doc
+            self.explain_fill[name] = (who, prefix)        # 명단은 메모리에만, 파일은 올리기 직전에 임시로
+            self.option_uploads[name] = self._explain_file(name)
+            self.option_counts[name] = 1
+            self.evict_names.append(name)
+            made.append(f"{unit}: {base.title}")
+        self._build_inputs(keep=True)
+        if not made:
+            return "\n\n퇴거대상 세대가 없어 1안만 작성합니다."
+        self.log(f"  · 해지·자진명도 안내 {len(made)}장(세대마다 한 장): " + " / ".join(made))
+        return (f"\n\n퇴거대상 {len(made)}세대 — 세대마다 해지·자진명도 안내문을 한 장씩(2안부터) 붙였습니다.\n"
+                + "\n".join(f"  {i + 2}안 {m}" for i, m in enumerate(made)))
+
+    def _pick_renewal_done(self):
+        """갱신계약 완료처리 엑셀 → 표 세대수(자동·서면·갱신완료) + 미갱신(갱신완료 외) 세대를 2안 수신자로."""
+        t = self.current
+        path = ""
+        opened = [p for p in explain_list.open_workbooks() if renewal_done.is_renewal_done(p)]
+        if opened and messagebox.askyesno(
+                "갱신계약 완료처리 엑셀", f"지금 엑셀에 열려 있는\n  {os.path.basename(opened[0])}\n"
+                "을(를) 쓸까요? (저장하지 않은 값까지 그대로 읽습니다)\n\n[아니요]를 누르면 파일을 직접 고릅니다.",
+                parent=self.root):
+            path = opened[0]
+        if not path:
+            path = filedialog.askopenfilename(
+                title="갱신계약 완료처리 엑셀 고르기", parent=self.root,
+                initialdir=os.path.dirname(self.renewal_src or self.upload_path) or os.path.expanduser("~\\Desktop"),
+                filetypes=[("엑셀", "*.xlsx *.xlsm *.xls *.csv"), ("모든 파일", "*.*")])
+        if not path:
+            return
+        try:
+            rows, live = renewal_done.load(path)
+        except Exception as ex:
+            messagebox.showerror("갱신계약 완료처리 엑셀", f"엑셀을 읽지 못했습니다.\n{ex}", parent=self.root)
+            return
+        who = renewal_done.pending(rows)
+        prefix = self._complex_values().get("단지약칭", "")
+        try:                                    # 개인정보 원칙: 올릴 명단에 주민번호·전화번호가 있으면 멈춘다
+            pii_guard.check_upload([p.receiver(prefix) for p in who])
+        except pii_guard.PrivacyStop as ex:
+            messagebox.showerror("개인정보 보호 — 작업 중지", str(ex), parent=self.root)
+            return
+        name = next((n for n in t.options if n in self.option_docs), "")
+        if name:
+            self._drop_explain_file(name)
+            if who:
+                self.explain_fill[name] = (who, prefix)    # 명단은 메모리에만, 파일은 올리기 직전에 임시로
+                self.option_uploads[name] = self._explain_file(name)
+                self.option_counts[name] = len(who)
+                self.option_pick[t.file_name] = [name]
+            else:
+                self.option_uploads.pop(name, None)
+                self.option_counts.pop(name, None)
+                self.option_pick[t.file_name] = []
+        self.renewal_src = path
+        cnt = renewal_done.counts(rows)
+        self._build_inputs(keep=True)
+        for label, v in cnt.items():                 # 표 입력칸: 자동 · 서면 · 갱신완료
+            e = getattr(self, "text_widgets", {}).get(label)
+            if e is not None:
+                e.delete(0, "end")
+                e.insert(0, v)
+        self._refresh()
+        units = ", ".join(f"{h.dong}-{h.ho}" for h in who) or "없음"
+        msg = (f"전체 {len(rows)}세대 — 자동 {cnt['자동']} · 서면 {cnt['서면']} · 갱신완료 {cnt['갱신완료']}\n"
+               f"미갱신(갱신완료 외) {len(who)}세대: {units}")
+        self.log(f"갱신계약 완료처리 엑셀{'(열린 엑셀 화면 값)' if live else ''}: {path}")
+        self.log("  · " + msg.replace("\n", " / "))
+        messagebox.showinfo("갱신계약 완료처리 엑셀", msg + ("\n\n미갱신 세대를 2안 촉구 안내문 수신자로 넣었습니다."
+                                                       if who else "\n\n미갱신 세대가 없어 2안은 붙이지 않았습니다."),
+                            parent=self.root)
+
     def _build_option_rows(self, parent, row: int, t: dtpl.Template) -> int:
         """체크박스(2안·3안 …)와 안마다 수신자 엑셀 고르기."""
+        if t.option_button:
+            return self._build_option_button(parent, row, t)
         self._help("함께 작성할 소명 안내문: 체크한 순서대로 2안, 3안 …이 되고, "
                    "안마다 [📎 고르기]로 고른 엑셀 명단이 그 안의 수신자가 됩니다.\n"
                    "[📎 소명대상 엑셀 올리기]: 홈넷 소명대상 엑셀(주택·소득·총자산·자동차 '소명대상' 칸이 1인 세대)을 "
                    "한 번 올리면 주택소유 안내문·소득·자산 안내문에 수신자를 나눠 넣습니다. "
                    "주택과 소득·자산을 함께 초과한 세대는 두 안내문에 1건씩 들어갑니다.")
+        if any(explain_list.kind_of(n) for n in t.options):
+            # 색 넣은 줄: 소명대상 엑셀 하나로 안내문마다 수신자를 나눠 넣는다(어디서 받는지 설명 함께)
+            bar = tk.Frame(parent, background=UPLOAD_BG, highlightthickness=2, highlightbackground=UPLOAD_LINE,
+                           padx=8, pady=6)
+            bar.grid(row=row, column=0, columnspan=6, sticky="we", padx=8, pady=(6, 4))
+            ttk.Button(bar, text="📎 소명대상 엑셀 올리기", style="Accent.TButton",
+                       command=self._pick_explain_list).pack(side="left")
+            if self.explain_src:
+                tk.Label(bar, text=f"✅ {os.path.basename(self.explain_src)}", foreground="#1a7f37",
+                         background=UPLOAD_BG, font=FONT_B).pack(side="left", padx=6)
+            tk.Label(bar, text="WISE 자격검색소명관리 > 소명접수 > 엑셀받아서 첨부\n"
+                               + ("(소명대상 세대수를 표에 넣습니다)" if t.options_hidden else "(안내문별 수신자 자동)"),
+                     foreground=UPLOAD_FG, background=UPLOAD_BG, font=FONT_B, justify="left").pack(
+                side="left", padx=(10, 0))
+            row += 1
+        if t.options_hidden:      # 함께 작성할 소명 안내문은 가려 둔다(서식 머리말 '선택안가림: 예')
+            return row
         head = ttk.Frame(parent)
         head.grid(row=row, column=0, columnspan=6, sticky="we", padx=8, pady=(6, 2))
         ttk.Label(head, text="함께 작성할 소명 안내문", font=FONT_B).pack(side="left")
-        if any(explain_list.kind_of(n) for n in t.options):
-            # 글자 옆 빈자리: 소명대상 엑셀 하나로 안내문마다 수신자를 나눠 넣는다
-            ttk.Button(head, text="📎 소명대상 엑셀 올리기 (안내문별 수신자 자동)", style="Accent.TButton",
-                       command=self._pick_explain_list).pack(side="left", padx=(12, 0))
-            if self.explain_src:
-                tk.Label(head, text=f"✅ {os.path.basename(self.explain_src)}", foreground="#1a7f37",
-                         font=FONT_B).pack(side="left", padx=6)
         row += 1
         picked = [d.file_name for d in self._picked_options(t)]
         none = self._none(t)
@@ -1791,6 +2268,17 @@ class App:
             people, live = explain_list.load(path)
         except Exception as ex:
             messagebox.showerror("소명대상 엑셀", f"엑셀을 읽지 못했습니다.\n{ex}", parent=self.root)
+            return
+        if t.options_hidden:     # 안내문은 가려 두었으므로 표 세대수만 넣는다(수신자 파일은 만들지 않음)
+            self.explain_src, self.explain_people = path, people
+            house = sum("주택" in p.flags for p in people)
+            money = sum(bool(p.flags & set(explain_list.MONEY)) for p in people)
+            self.log(f"소명대상 엑셀{'(열린 엑셀 화면 값)' if live else ''}: {path} — {len(people)}세대 "
+                     f"(주택 {house}, 소득·자산 {money})")
+            self._build_inputs(keep=True)
+            self._refresh()
+            messagebox.showinfo("소명대상 엑셀", f"소명대상 세대수를 표에 넣었습니다.\n\n주택소유 {house}세대 · "
+                                             f"소득·자산 {money}세대", parent=self.root)
             return
         plan = explain_list.assign(t.options, [d.file_name for d in self._picked_options(t)],
                                    set(self.option_docs), people)
@@ -1911,6 +2399,13 @@ class App:
             self._help(f"[{t.none_label}]: 이번 달 소명할 세대가 없으면 체크하세요. "
                        f"안내문 없이 1안만 작성하고, 1안 제목 끝에 '{t.none_label}'을 붙입니다.")
             r += 1
+
+        if t.receiver_convert == "갱신대상생성":     # 맨 위: WISE 갱신대상 엑셀 → 수신자·갱신월
+            r = self._build_renewal_target_row(f, r)
+        elif t.attach_excel:                         # 맨 위: 엑셀 → 암호 건 붙임 파일(1안 첨부)
+            r = self._build_attach_excel_row(f, r, t.attach_excel)
+        if t.attach_hwp:                             # 날짜를 채운 한글 안내문도 첨부파일로
+            r = self._build_attach_hwp_row(f, r, renewal_notice.file_name(t.attach_hwp))
 
         # '1안:'이 있는 서식은 내부결재 1안 + 이 서식 2안으로 한 번에 작성한다. 예: 갱신계약 안내
         first = self._first_doc(t)
@@ -2036,7 +2531,8 @@ class App:
                 quarter = label == "분기"
                 e = ChoiceBox(box, options.get(label, []),
                               "형" if label == "형별" else "분기" if quarter else "",
-                              command=self._refresh, single=quarter)
+                              command=self._refresh, single=quarter, on_setup=self._open_types)
+                e.docs = docs
                 e.set(old_values.get("입력:" + label, "") or (str(last_quarter(today)[1]) if quarter else ""))
                 e.pack(side="left")
                 self.required.append((lb, e))
@@ -2098,9 +2594,9 @@ class App:
             self.record_initial = {lb: self._record_widget_value(lb) for lb in RECORD_FIELDS}
             self._load_verify_book()
         # 선택안이 있으면 안마다 위에서 고르고, 외부유통문서에서 찾는 서식은 엑셀을 쓰지 않는다
-        if not sender.internal and not t.options and not sender.external_receiver:
-            self._build_upload_row(f, r)
-            r += 1
+        if (not sender.internal and not t.options and not sender.external_receiver
+                and t.receiver_convert != "갱신대상생성"):     # 갱신대상 서식은 맨 위 줄에서 넣는다
+            r = self._build_upload_row(f, r)
         if not uses("이름") and not uses("주소") and not fields and not inputs and not t.internal:
             ttk.Label(f, text="이 서식은 넣을 이름·날짜가 없습니다. 아래 본문을 확인하고 필요하면 직접 고쳐 주세요.",
                       foreground="#555").grid(row=0, column=0, padx=8, pady=8)
@@ -2290,7 +2786,7 @@ class App:
             lbl.config(text="📒 자격검증 기록을 읽는 중…", foreground="#777")
             return
         if book is False:
-            lbl.config(text="📒 자격검증 기록을 읽지 못했습니다 — 바로가기 [임대담당자 자격검증 기록하기]를 확인해 주세요",
+            lbl.config(text="📒 자격검증 기록을 읽지 못했습니다 — 바로가기 [임대 담당자 업무기록 → 자격검증 기록]을 확인해 주세요",
                        foreground="#777")
             return
         if not month:
@@ -2431,13 +2927,14 @@ class App:
                 except ledger.LedgerError as ex:
                     self.log(f"⚠️ {ex}")
             try:
-                return ledger.find_notice(self.driver, int(raw), self.log), review
+                notice = ledger.find_notice(self.driver, int(raw), self.log)
             except ledger.LedgerError as ex:
                 if not then:          # 차수 칸 Enter: 못 찾았다고 알린다
                     raise
                 # [자동 작성]에서 왔으면 못 찾아도 멈추지 않고 서식함 → 표준기안문 작성으로 넘어간다
                 self.log(f"⚠️ {ex} 날짜는 자격검증 기록 값으로 두고 표준기안문 작성을 이어 갑니다.")
-                return None, review
+                notice = None
+            return notice, review
 
         def ok(result):
             n, review = result
@@ -2500,15 +2997,376 @@ class App:
         self.upload_label.pack(side="left", padx=8)
         self.upload_clear = ttk.Button(box, text="빼기", command=lambda: self._change_upload(""))
         self._set_upload(self.upload_path, refresh=False)
+        hint = getattr(self.current, "upload_hint", "") if self.current is not None else ""
+        if hint:                   # 서식 머리말 '수신자엑셀안내' — 단추 옆에 무엇을 넣는지 적는다
+            tk.Label(box, text=hint, background=UPLOAD_BG, foreground=UPLOAD_FG, font=FONT_B).pack(
+                side="left", padx=(4, 8), before=self.upload_label)
+        return row + 1
+
+    def _build_renewal_target_row(self, parent, row: int) -> int:
+        """'수신자변환: 갱신대상생성' 서식: 맨 위 한 줄 — WISE 갱신대상 엑셀을 넣으면
+        '단지 동 호 입주자 귀하' 수신자 엑셀과 갱신월(갱신 후 임대시작일의 전달)을 넣는다."""
+        self._help("[📎 갱신대상 엑셀 넣기]: WISE 갱신대상생성에서 받은 엑셀(열려 있으면 저장하지 않은 그 화면)을 읽어 "
+                   "동·호마다 '광주양림2 201동 205호 입주자 귀하'처럼 계약자 이름 대신 '입주자'로 수신자를 넣고, "
+                   "'갱신계약 후 임대조건'의 임대시작일에서 한 달 뺀 달(예: 2027-07-01 → 2027년 6월)을 갱신월에 넣습니다.")
+        bar = tk.Frame(parent, background=UPLOAD_BG, highlightthickness=2, highlightbackground=UPLOAD_LINE,
+                       padx=8, pady=6)
+        bar.grid(row=row, column=0, columnspan=6, sticky="we", padx=8, pady=(6, 4))
+        top = tk.Frame(bar, background=UPLOAD_BG)
+        top.pack(fill="x")
+        ttk.Button(top, text="📎 갱신대상 엑셀 넣기", style="Accent.TButton",
+                   command=self._pick_renewal_targets).pack(side="left")
+        tk.Label(top, text="갱신대상생성에서 엑셀파일을 받아 첨부하세요\n"
+                           "(동·호는 그대로, 계약자 성명은 '입주자'로 넣고 갱신월도 자동으로 맞춥니다)",
+                 foreground=UPLOAD_FG, background=UPLOAD_BG, font=FONT_B, justify="left").pack(
+            side="left", padx=(10, 0))
+        status = tk.Frame(bar, background=UPLOAD_BG)
+        status.pack(fill="x", pady=(4, 0))
+        self.upload_label = tk.Label(status, background=UPLOAD_BG, font=FONT_B)
+        self.upload_label.pack(side="left")
+        def clear():               # 수신자와 함께 붙임 파일도 뺀다(임시 파일은 지운다)
+            pii_guard.remove(self.renewal_attach)
+            self.renewal_attach = ""
+            self._change_upload("")
+        self.upload_clear = ttk.Button(status, text="빼기", command=clear)
+        self._set_upload(self.upload_path, refresh=False)
+        if not self.upload_path:
+            self.upload_label.config(text="아직 넣지 않았습니다", foreground="#b45309")
+        self.renewal_attach_label = tk.Label(status, background=UPLOAD_BG, foreground="#1a7f37", font=FONT_B)
+        self.renewal_attach_label.pack(side="left", padx=(12, 0))
+        self._show_renewal_attach()
+        return row + 1
+
+    def _pick_renewal_targets(self):
+        """WISE 갱신대상 엑셀 → 수신자 업로드 엑셀('단지 동 호 입주자 귀하')을 임시 폴더에 만들어 넣는다."""
+        people, src, rows = None, "", None
+        diag = []
+        try:
+            opened = renewal_targets.open_target_lists(diag)
+            if not opened:
+                self.log("열린 갱신대상 엑셀 없음 — " + (", ".join(diag) or "엑셀 창 없음"))
+        except Exception as ex:
+            opened = []
+            self.log(f"열린 엑셀을 읽지 못했습니다 — {type(ex).__name__} {ex}")
+        if opened and messagebox.askyesno(
+                "갱신대상 엑셀", f"지금 엑셀에 열려 있는 갱신대상 엑셀\n  {os.path.basename(opened[0][0])}\n"
+                "을(를) 쓸까요? (저장하지 않은 화면 값을 그대로 읽습니다)\n\n[아니요]를 누르면 파일을 직접 고릅니다.",
+                parent=self.root):
+            src, rows = opened[0]
+            try:
+                people = renewal_targets.parse(rows)
+            except ValueError as ex:
+                messagebox.showerror("갱신대상 엑셀", str(ex), parent=self.root)
+                return
+        if people is None:
+            path = filedialog.askopenfilename(
+                title="WISE 갱신대상생성 엑셀 고르기", parent=self.root,
+                initialdir=os.path.dirname(self.upload_path or self.roster_path) or os.path.expanduser("~\\Desktop"),
+                filetypes=[("엑셀", "*.xlsx *.xlsm *.xls *.csv"), ("모든 파일", "*.*")])
+            if not path:
+                return
+            try:
+                rows = renewal_targets.load_rows(path)
+                people = renewal_targets.parse(rows)
+            except Exception as ex:
+                messagebox.showerror("갱신대상 엑셀", f"엑셀을 읽지 못했습니다.\n{ex}", parent=self.root)
+                return
+            src = path
+        prefix = self._complex_values().get("단지약칭", "")
+        out = renewal_targets.write_upload(people, pii_guard.temp_dir(), prefix)
+        self._change_upload(out)
+        month = renewal_targets.renewal_month(rows)      # 갱신 후 임대시작일의 전달 = 갱신월
+        month_txt = ""
+        if month and "갱신월" in self.date_widgets:
+            try:
+                self.date_widgets["갱신월"].set_date(month)
+                month_txt = f"\n갱신월: {month.year}년 {month.month}월 (갱신 후 임대시작일의 전달)"
+                self._refresh()
+            except Exception as ex:
+                self.log(f"⚠️ 갱신월을 넣지 못했습니다 — {ex}")
+        self.log(f"갱신대상 엑셀: {src} — {len(people)}세대를 '동 호 입주자 귀하'로 수신자 엑셀에 넣었습니다."
+                 + month_txt.replace("\n", " "))
+        # 공문 1안에 붙일 파일: 원본 엑셀을 열기 암호를 건 사본으로(엑셀이 열려 있는 지금 만든다)
+        pii_guard.remove(self.renewal_attach)
+        self.renewal_attach = ""
+        attach_txt = ""
+        try:
+            self.renewal_attach = renewal_targets.make_attachment(src, month, pii_guard.temp_dir())
+            self.renewal_attach_error = ""
+            attach_txt = (f"\n붙임 파일: {os.path.basename(self.renewal_attach)}"
+                          f"\n(열기 암호 {renewal_targets.ATTACH_PASSWORD}, 홈넷 작성 때 1안 첨부파일로 올립니다)")
+            self.log("붙임 파일을 만들었습니다: " + os.path.basename(self.renewal_attach))
+        except Exception as ex:
+            self.log(f"⚠️ 붙임 엑셀(암호)을 만들지 못했습니다 — {type(ex).__name__} {ex}")
+            self.renewal_attach_error = attach_fix(ex)
+            attach_txt = f"\n⚠ 붙임 엑셀(암호)을 만들지 못했습니다. 첨부는 직접 해 주세요.\n  이유: {self.renewal_attach_error}"
+        self._show_renewal_attach()
+        messagebox.showinfo("갱신대상 엑셀", f"{len(people)}세대를 수신자로 넣었습니다.{month_txt}{attach_txt}\n\n"
+                                          f"예) {people[0].receiver(prefix)}", parent=self.root)
+
+    def _build_attach_hwp_row(self, parent, row: int, name: str) -> int:
+        """'붙임한글: 이름' 서식: 한 줄 — 홈넷 작성 때 날짜를 채운 한글 안내문('이름.hwp')을 첨부파일로 올린다."""
+        self._help(f"붙임 한글: [한글파일 넣기]로 우리 단지에서 쓰는 '{name}' 한글 파일(.hwp)을 한 번 넣어 두면 "
+                   "저장해 두었다가, 홈넷에 작성할 때마다 이번 갱신월·안내문시행일·제출기한으로 날짜만 바꿔 "
+                   "1안과 안내문(2안)의 첨부파일로 올립니다. [열기]로 넣어 둔 파일을 한글에서 고칠 수 있습니다"
+                   "(신청기간·제출기한·갱신월·절차표의 날짜는 단지마다 쓰는 모양 그대로 두면 "
+                   "KODAS가 찾아서 바꿉니다).")
+        bar = tk.Frame(parent, background=UPLOAD_BG, highlightthickness=2, highlightbackground=UPLOAD_LINE,
+                       padx=8, pady=5)
+        bar.grid(row=row, column=0, columnspan=6, sticky="we", padx=8, pady=(2, 4))
+        tk.Label(bar, text=f"📎 붙임 한글: {name}", background=UPLOAD_BG, foreground="#1a7f37",
+                 font=FONT_B).pack(side="left")
+        state = tk.Label(bar, background=UPLOAD_BG, font=FONT_B)
+        state.pack(side="left", padx=(10, 0))
+
+        def show():
+            if renewal_notice.has_template(name):
+                state.config(text="✅ 우리 단지 파일 저장됨 (날짜만 자동으로 바꿔 첨부)", foreground="#1a7f37")
+            else:
+                state.config(text="아직 넣지 않았습니다 — 우리 단지 한글파일(.hwp)을 넣어 주세요", foreground="#b45309")
+
+        def put():
+            path = filedialog.askopenfilename(
+                title=f"'{name}'으로 쓸 우리 단지 한글파일 고르기", parent=self.root,
+                initialdir=os.path.expanduser("~\\Desktop"),
+                filetypes=[("한글 문서", "*.hwp"), ("모든 파일", "*.*")])
+            if not path:
+                return
+            if renewal_notice.has_template(name) and not messagebox.askyesno(
+                    "붙임 한글", "이미 넣어 둔 파일이 있습니다. 새 파일로 바꿀까요?", parent=self.root):
+                return
+            try:
+                saved = renewal_notice.install(path, name)
+            except Exception as ex:
+                messagebox.showerror("붙임 한글", f"한글 파일을 넣지 못했습니다.\n{ex}", parent=self.root)
+                return
+            self.log(f"붙임 한글: {os.path.basename(path)} → {saved} 에 저장했습니다(다음부터 날짜만 바꿔 첨부).")
+            show()
+            messagebox.showinfo("붙임 한글", f"저장했습니다.\n{os.path.basename(path)}\n\n"
+                                          "앞으로 이 공문을 작성할 때마다 날짜만 바꿔 첨부파일로 올립니다.",
+                                parent=self.root)
+
+        def edit():
+            path = renewal_notice.template_path(name)
+            if not os.path.isfile(path):
+                messagebox.showinfo("붙임 한글", "아직 넣은 파일이 없습니다. [한글파일 넣기]를 먼저 눌러 주세요.",
+                                    parent=self.root)
+                return
+            try:
+                os.startfile(path)
+                self.log(f"붙임 한글 파일을 엽니다: {path} — 고친 뒤 저장하면 다음 작성부터 반영됩니다.")
+            except OSError as ex:
+                messagebox.showerror("붙임 한글", str(ex), parent=self.root)
+        ttk.Button(bar, text="열기", command=edit).pack(side="right")
+        ttk.Button(bar, text="한글파일 넣기", style="Accent.TButton", command=put).pack(side="right", padx=(0, 6))
+        show()
+        return row + 1
+
+    def _build_attach_excel_row(self, parent, row: int, name: str) -> int:
+        """'붙임엑셀: 이름' 서식: 맨 위 한 줄 — 엑셀을 넣으면 열기 암호를 건 사본('이름.xlsx')을 만들어
+        홈넷 작성 때 1안 첨부파일로 올린다(올린 뒤 임시 파일은 지운다)."""
+        pw = renewal_targets.ATTACH_PASSWORD
+        self._help(f"[📎 붙임 엑셀 넣기]: 엑셀 파일(엑셀에 열려 있으면 그 화면)을 열기 암호 {pw}를 건 사본 "
+                   f"'{name}.xlsx'로 만들어, 홈넷에 작성할 때 첨부파일로 올립니다.")
+        bar = tk.Frame(parent, background=UPLOAD_BG, highlightthickness=2, highlightbackground=UPLOAD_LINE,
+                       padx=8, pady=6)
+        bar.grid(row=row, column=0, columnspan=6, sticky="we", padx=8, pady=(6, 4))
+        top = tk.Frame(bar, background=UPLOAD_BG)
+        top.pack(fill="x")
+        ttk.Button(top, text="📎 붙임 엑셀 넣기", style="Accent.TButton",
+                   command=lambda: self._pick_attach_excel(name)).pack(side="left")
+        hint = getattr(self.current, "attach_hint", "") if self.current is not None else ""
+        tk.Label(top, text=(f"{hint}\n" if hint else "엑셀파일을 넣으면 ")
+                 + f"비밀번호 {pw}를 걸어 '{name}' 파일로 첨부파일에 올립니다",
+                 foreground=UPLOAD_FG, background=UPLOAD_BG, font=FONT_B, justify="left").pack(
+            side="left", padx=(10, 0))
+        status = tk.Frame(bar, background=UPLOAD_BG)
+        status.pack(fill="x", pady=(4, 0))
+        self.renewal_attach_label = tk.Label(status, background=UPLOAD_BG, foreground="#1a7f37", font=FONT_B)
+        self.renewal_attach_label.pack(side="left")
+        def clear():
+            pii_guard.remove(self.renewal_attach)
+            self.renewal_attach = ""
+            if self.result_counts is not None:
+                self.result_counts = None
+                self._clear_evict_docs()            # 세대마다 만든 해지 안내문도 뺀다
+                self._build_inputs(keep=True)
+                self._refresh()
+            self._show_renewal_attach()
+        ttk.Button(status, text="빼기", command=clear).pack(side="left", padx=(12, 0))
+        self._show_renewal_attach()
+        return row + 1
+
+    def _pick_attach_excel(self, name: str):
+        """엑셀(열려 있으면 그 통합문서, 아니면 파일 고르기) → 열기 암호 건 '이름.xlsx' 붙임 파일."""
+        src = ""
+        try:
+            books = []
+            for app in renewal_targets._excel_apps():
+                try:
+                    books += [wb.FullName or wb.Name for wb in app.Workbooks]
+                except Exception:
+                    continue
+        except Exception:
+            books = []
+        if books and messagebox.askyesno(
+                "붙임 엑셀", f"지금 엑셀에 열려 있는\n  {os.path.basename(books[0])}\n"
+                "을(를) 붙임으로 쓸까요?\n\n[아니요]를 누르면 파일을 직접 고릅니다.", parent=self.root):
+            src = books[0]
+        if not src:
+            src = filedialog.askopenfilename(
+                title="붙임으로 올릴 엑셀 고르기", parent=self.root,
+                initialdir=os.path.expanduser("~\\Downloads"),
+                filetypes=[("엑셀", "*.xlsx *.xlsm *.xls"), ("모든 파일", "*.*")])
+            if not src:
+                return
+        pii_guard.remove(self.renewal_attach)
+        self.renewal_attach = ""
+        result_txt = ""
+        self.result_counts = None
+        try:
+            if explain_result.is_result_attach(name):   # 소명결과: 비고(초과 여부)를 적고 수를 세어 공문 표에 넣는다
+                self.renewal_attach, self.result_counts, hs = explain_result.make(src, pii_guard.temp_dir(), name)
+                result_txt = ("\n\n비고 칸에 초과 여부를 적었고, 공문 표에 수를 넣었습니다.\n"
+                              + explain_result.summary(self.result_counts)
+                              + self._set_evict_option(self.current, hs))    # 퇴거대상 → 2안 해지 통보 수신자
+                # 갱신월: 갱신계약시작일 하루 전(계약만료일)의 달 — 예: 시작 2027-02-01 → 만료 1월 31일 → 1월 갱신
+                end, month = explain_result.expiry_and_month(hs)
+                if month and "갱신월" in self.date_widgets:
+                    self.date_widgets["갱신월"].set_date(month)
+                    result_txt += f"\n\n갱신월: {month.year}년 {month.month}월 (계약만료일 {dtpl.fmt_date(end, '일')})"
+                    self.log(f"  · 갱신월 {month:%Y-%m} — 갱신계약시작일 하루 전 계약만료일 {end:%Y-%m-%d}")
+                self._refresh()
+            else:
+                self.renewal_attach = renewal_targets.make_attachment(src, None, pii_guard.temp_dir(), name=name)
+            self.renewal_attach_error = ""
+        except Exception as ex:
+            self.log(f"⚠️ 붙임 엑셀(암호)을 만들지 못했습니다 — {type(ex).__name__} {ex}")
+            self.renewal_attach_error = attach_fix(ex)
+            messagebox.showerror("붙임 엑셀", f"붙임 엑셀(암호)을 만들지 못했습니다.\n\n이유: {self.renewal_attach_error}",
+                                 parent=self.root)
+            self._show_renewal_attach()
+            return
+        self.log(f"붙임 파일을 만들었습니다: {os.path.basename(self.renewal_attach)} (원본 {os.path.basename(src)})")
+        self._show_renewal_attach()
+        rec_txt = self._regular_counts(src)          # 주택정기: 세대주·배우자·세대원 수 → 자격검증 기록
+        messagebox.showinfo("붙임 엑셀", f"붙임 파일: {os.path.basename(self.renewal_attach)}\n"
+                                       f"(열기 암호 {renewal_targets.ATTACH_PASSWORD}, 홈넷 작성 때 첨부파일로 올립니다)"
+                                       + result_txt + rec_txt, parent=self.root)
+
+    def _regular_counts(self, src: str) -> str:
+        """WISE 자격검색 요청관리(주택소유정기) 엑셀의 관계 칸으로 세대주·배우자·세대원을 세어
+        나의 자격검증 기록(주택정기 탭, 검색월 줄)에 넣는다(사용자 요청 2026-12-02). 돌려주는 값: 안내 글."""
+        import verify_log as vl
+        sheet, month = self._record_month(self._values()[1])
+        if sheet is None or sheet.key != vl.REGULAR.key:
+            return ""
+        try:
+            c = renewal_targets.household_counts(renewal_targets.workbook_rows(src))
+        except Exception as ex:
+            self.log(f"⚠️ 세대주·배우자·세대원을 세지 못했습니다 — {type(ex).__name__} {ex}")
+            return "\n\n⚠ 세대주·배우자·세대원 수를 세지 못해 자격검증 기록에 넣지 않았습니다."
+        if not c:
+            return "\n\n⚠ 이 엑셀에서 '관계' 칸을 찾지 못해 자격검증 기록에 넣지 않았습니다.\n" \
+                   "(WISE 자격검색 요청관리 > 주택소유정기 > 엑셀다운 파일인지 확인해 주세요)"
+        if not month:
+            return "\n\n⚠ 검색월을 먼저 넣어 주세요(자격검증 기록의 어느 달 줄에 넣을지 정합니다)."
+        label = self._record_name(month)
+        new = {k: c[k] for k in vl.COUNT_KEYS}
+        try:
+            data = vl.store_load()
+            rec = next((r for r in reversed(data[vl.REGULAR.key])
+                        if str(r.get("입주자격검색", "")).strip() == label), None)
+            if rec is not None:
+                old = {k: rec.get(k) for k in vl.COUNT_KEYS}
+                if any(v not in ("", None) for v in old.values()) and old != new and not messagebox.askyesno(
+                        "자격검증 기록", f"자격검증 기록 주택정기 {label} 줄에 이미 적힌 수가 있습니다.\n"
+                        f"  지금: 세대주 {old['세대주']} · 배우자 {old['배우자']} · 세대원 {old['세대원']}\n"
+                        f"  엑셀: 세대주 {new['세대주']} · 배우자 {new['배우자']} · 세대원 {new['세대원']}\n\n"
+                        "엑셀 수로 바꿀까요?", parent=self.root):
+                    return "\n\n자격검증 기록은 그대로 두었습니다."
+                values = dict(rec)
+            else:
+                values = {"입주자격검색": label, vl.status_key(vl.REGULAR): vl.REGULAR.status_default}
+            values.update(new)
+            if c.get("요청일") and not values.get("요청일"):
+                values["요청일"] = c["요청일"]
+            vl.store_write(vl.REGULAR, values, rec["_row"] if rec is not None else 0)
+        except Exception as ex:
+            self.log(f"⚠️ 자격검증 기록에 넣지 못했습니다 — {type(ex).__name__} {ex}")
+            return f"\n\n⚠ 자격검증 기록에 넣지 못했습니다: {ex}"
+        total = sum(new.values())
+        self.log(f"자격검증 기록(주택정기 {label}): 세대주 {new['세대주']} · 배우자 {new['배우자']} · "
+                 f"세대원 {new['세대원']} (총 {total})")
+        self._load_verify_book(force=True)            # 공문의 검색대상자 인원 등에 바로 반영
+        win = getattr(self, "_verify_win", None)
+        if win is not None and win.winfo_exists():
+            try:
+                win.reload()
+            except Exception:
+                pass
+        return (f"\n\n자격검증 기록(주택정기 {label})에 넣었습니다.\n"
+                f"  세대주 {new['세대주']} · 배우자 {new['배우자']} · 세대원 {new['세대원']} (총 {total}명)")
+
+    def _show_renewal_attach(self):
+        """맨 위 갱신대상 줄의 상태 글자 옆에 붙임 파일 이름을 보여 준다."""
+        label = getattr(self, "renewal_attach_label", None)
+        if label is not None and label.winfo_exists():
+            ok = bool(self.renewal_attach) and os.path.isfile(self.renewal_attach)
+            label.config(text=f"📎 붙임: {os.path.basename(self.renewal_attach)}" if ok else "")
 
     def _pick_upload(self):
+        # WISE 자격자 확정처리 엑셀이 열려 있으면 그것으로 수신자·갱신월을 넣는다(갱신계약 체결안내 등)
+        try:
+            opened = renewal_targets.open_target_lists(check=renewal_targets.is_qualified_list)
+        except Exception as ex:
+            opened = []
+            self.log(f"열린 엑셀을 읽지 못했습니다 — {type(ex).__name__} {ex}")
+        if opened and messagebox.askyesno(
+                "자격자 확정처리 엑셀", f"지금 엑셀에 열려 있는 자격자 확정처리 엑셀\n  {os.path.basename(opened[0][0])}\n"
+                "을(를) 수신자로 쓸까요? (저장하지 않은 화면 값을 그대로 읽습니다)\n\n[아니요]를 누르면 파일을 직접 고릅니다.",
+                parent=self.root):
+            self._use_qualified(*opened[0])
+            return
         path = filedialog.askopenfilename(
             title="홈넷 수신자 업로드용 엑셀 고르기", parent=self.root,
             initialdir=os.path.dirname(self.upload_path or self.roster_path) or os.path.expanduser("~\\Desktop"),
             filetypes=[("엑셀", "*.xlsx *.xls *.csv"), ("모든 파일", "*.*")])
-        if path:
-            self._change_upload(path)
-            self.log(f"수신자 업로드 엑셀: {path}")
+        if not path:
+            return
+        try:
+            rows = renewal_targets.load_rows(path)
+        except Exception:
+            rows = None
+        if rows and renewal_targets.is_qualified_list(rows):
+            self._use_qualified(path, rows)
+            return
+        self._change_upload(path)
+        self.log(f"수신자 업로드 엑셀: {path}")
+
+    def _use_qualified(self, src: str, rows: list):
+        """WISE 자격자 확정처리 엑셀 → '단지 동 호 계약자 귀하' 수신자 엑셀(동·호·이름만, 임시 폴더)
+        + 갱신월(BS '갱신계약 후 임대조건' 임대시작의 전달)."""
+        try:
+            people = renewal_targets.parse(rows, with_name=True)
+        except ValueError as ex:
+            messagebox.showerror("자격자 확정처리 엑셀", str(ex), parent=self.root)
+            return
+        prefix = self._complex_values().get("단지약칭", "")
+        out = explain_list.write_upload(people, os.path.join(pii_guard.temp_dir(), "자격자확정_수신자.xlsx"), prefix)
+        self._change_upload(out)
+        month = renewal_targets.renewal_month(rows)
+        month_txt = ""
+        if month and "갱신월" in self.date_widgets:
+            try:
+                self.date_widgets["갱신월"].set_date(month)
+                month_txt = f"\n갱신월: {month.year}년 {month.month}월 (갱신 후 임대시작일의 전달)"
+                self._refresh()
+            except Exception as ex:
+                self.log(f"⚠️ 갱신월을 넣지 못했습니다 — {ex}")
+        self.log(f"자격자 확정처리 엑셀: {src} — {len(people)}세대를 수신자 엑셀에 넣었습니다." + month_txt.replace("\n", " "))
+        messagebox.showinfo("자격자 확정처리 엑셀", f"{len(people)}세대를 수신자로 넣었습니다.{month_txt}\n\n"
+                                               f"예) {people[0].receiver(prefix)}", parent=self.root)
 
     def _change_upload(self, path: str):
         """수신자 엑셀을 고르거나 뺀다. 받는 분 이름·동호 칸이 보일지 달라지므로 입력칸을 다시 그린다."""
@@ -2544,7 +3402,9 @@ class App:
                                      foreground="#1a7f37")
             self.upload_clear.pack(side="left")
         else:
-            self.upload_label.config(text="여러 명에게 보낼 때 여기서 엑셀을 고르세요", foreground=UPLOAD_FG)
+            hinted = bool(getattr(self.current, "upload_hint", "")) if self.current is not None else False
+            self.upload_label.config(text="" if hinted else "여러 명에게 보낼 때 여기서 엑셀을 고르세요",
+                                     foreground=UPLOAD_FG)   # 서식 안내 글이 있으면 기본 글은 뺀다
             self.upload_clear.pack_forget()
         if refresh:
             self._refresh()
@@ -2585,6 +3445,13 @@ class App:
             total = values.get(dtpl.RECORD_PREFIX + "세대주")
             for k, v in explain_list.table_counts(self.explain_people, total).items():
                 values[dtpl.RECORD_PREFIX + k] = v
+        # 소명결과 엑셀(붙임 자격검색 소명 결과): 14번 공문 표의 소명요청·결과 건수
+        if self.result_counts:
+            for k, v in self.result_counts.items():
+                values[dtpl.RECORD_PREFIX + k] = str(v)
+            if not values.get(dtpl.RECORD_PREFIX + "총계"):
+                values[dtpl.RECORD_PREFIX + "총계"] = str(self.result_counts.get("소명총계", ""))
+
         for key, link in self._link_specs(dates).items():
             values[key] = link.fallback
         return values, dates
@@ -2593,6 +3460,7 @@ class App:
         """(제목, 수신자, 본문 텍스트). doc을 주지 않으면 1안(고른 서식)."""
         t = doc or self.current
         values, dates = self._values()
+        values.update(getattr(t, "extra_values", {}))  # 세대마다 만든 안(해지 안내문)의 그 세대 값
         values = dtpl.masked_values(t, values)      # 머리말 '가림:' 칸은 이름 가운데를 가린다
         title = dtpl.fill(t.title, values, dates, t.extras)
         if t is self.current and self._none(t):
@@ -2601,7 +3469,7 @@ class App:
             receiver = dtpl.INTERNAL
         elif self._upload_for(t):
             receiver = f"엑셀 업로드({os.path.basename(self._upload_for(t))})"
-        elif t.file_name in self.option_docs:      # 선택안은 그 안의 엑셀 명단이 수신자
+        elif self.option_docs.get(t.file_name) is t:      # 선택안은 그 안의 엑셀 명단이 수신자
             receiver = "⚠ 이 안의 수신자 엑셀을 골라 주세요"
         else:
             receiver = dtpl.fill_receiver(t.receiver, values)
@@ -2820,7 +3688,7 @@ class App:
         # 수신자는 내부결재가 아닌 안에만, 안마다 그 안의 엑셀로 넣는다
         uploads = ["" if d.internal else self._upload_for(d) for d in docs]
         no_excel = [f"{i}안" for i, (d, u) in enumerate(zip(docs, uploads), 1)
-                    if not d.internal and not u and d.file_name in self.option_docs]
+                    if not d.internal and not u and self.option_docs.get(d.file_name) is d]
         if no_excel:   # 선택안(소명 안내문)은 그 안의 엑셀 명단이 수신자다
             messagebox.showwarning("수신자 엑셀", f"{', '.join(no_excel)}의 수신자 엑셀을 골라 주세요.\n"
                                                 "(안마다 [📎 고르기]로 그 안에 보낼 명단 엑셀을 고릅니다)")
@@ -2860,6 +3728,41 @@ class App:
                 parts.append(homnet_draft.DraftPart(self._doc_info(t), r, dtpl.to_html(b, hwp=True, emph=not d.internal), up,
                                                     doc_links=links, external_receiver=d.external_receiver,
                                                     fit_spacing=getattr(self, "proof_on", False)))
+            attach = ""
+            if ((self.current.receiver_convert == "갱신대상생성" or self.current.attach_excel) and self.renewal_attach
+                    and os.path.isfile(self.renewal_attach) and parts):
+                attach = self.renewal_attach
+                parts[0].attachments = [attach]      # 1안(내부결재)의 첨부파일로
+            hwps = []
+            hname = renewal_notice.file_name(self.current.attach_hwp)
+            if hname and parts and not renewal_notice.has_template(hname):
+                if not messagebox.askyesno(
+                        "붙임 한글", f"'{hname}' 한글 파일을 아직 넣지 않았습니다.\n"
+                        "(위 📎 붙임 한글 줄의 [한글파일 넣기]로 우리 단지 파일을 한 번 넣어 두면 다음부터 날짜만 바꿔 붙입니다)\n\n"
+                        "이번에는 붙임 한글 없이 작성할까요?", parent=self.root):
+                    return
+                hname = ""
+            if hname and parts:    # 날짜를 채운 단지 한글 파일: 1안('붙임1 …', 엑셀보다 앞)과 안내문 안('붙임 …')에
+                try:
+                    hwp, changed = renewal_notice.make(dates, pii_guard.temp_dir(), name=hname)
+                except (OSError, KeyError, ValueError) as ex:
+                    raise ValueError(f"붙임 한글 안내문을 만들지 못했습니다.\n{ex}") from ex
+                warn = renewal_notice.warning(changed)
+                if warn and not messagebox.askyesno(
+                        "붙임 한글", warn + "\n\n이대로 붙이고 계속할까요?\n"
+                        "([아니요]: 작성을 멈춥니다 — 붙임 한글 줄의 [열기]로 고칠 수 있습니다)", parent=self.root):
+                    pii_guard.remove(hwp)
+                    return
+                hwps.append(hwp)
+                for i, (d, p) in enumerate(zip(docs, parts)):
+                    if i == 0:
+                        p.attachments = [hwp] + list(p.attachments)
+                    elif not d.internal:
+                        if len(hwps) < 2:
+                            hwps.append(renewal_notice.copy_for_notice(hwp, hname))
+                        p.attachments = list(p.attachments) + [hwps[1]]
+                self.log("붙임 한글을 만들었습니다: " + ", ".join(os.path.basename(h) for h in hwps)
+                         + f" (날짜 바꿈: {renewal_notice.summary(changed)})")
         except ValueError as ex:
             messagebox.showwarning("확인", str(ex))
             return
@@ -2868,25 +3771,39 @@ class App:
         msg = "홈넷 표준기안문을 아래 내용으로 작성합니다.\n\n" + "".join(
             (f"[{i}안] " if many else "") + f"제목: {t}\n" + ("      " if many else "") + f"수신자: {r}\n\n"
             for i, (t, r, _) in enumerate(filled, 1))
+        all_attach = list(dict.fromkeys(a for p in parts for a in p.attachments))
+        if all_attach:
+            msg += "첨부파일: " + ", ".join(os.path.basename(a) for a in all_attach) + \
+                   "\n  (올린 뒤 바탕화면 '첨부파일' 폴더에도 저장합니다)\n\n"
         title, receiver = filled[0][0], " / ".join(r for _, r, _ in filled)
         if left:
             msg += f"⚠ 아직 채우지 않은 칸이 있습니다: {', '.join(left[:6])}\n  (작성 후 홈넷에서 고쳐도 됩니다)\n\n"
+        if (self.current.receiver_convert == "갱신대상생성" or self.current.attach_excel) and not attach:
+            why = getattr(self, "renewal_attach_error", "") or "엑셀을 넣지 않았거나, 넣은 뒤 다른 서식으로 옮겨 빠졌습니다."
+            msg += f"⚠ 붙임 엑셀(암호) 파일이 없어 첨부하지 않습니다.\n  이유: {why}\n  (맨 위 줄에서 엑셀을 다시 넣으면 첨부됩니다)\n\n"
         msg += "결재올림(상신)은 하지 않습니다. 계속할까요?"
         if not messagebox.askyesno("홈넷에 작성", msg):
             return
         self._save_settings()
         vpn_id, vpn_pw = self.vpn_id.get().strip(), self.vpn_pw.get()
 
+        warns: list[str] = []          # 작성 중 '⚠️/❌' 기록 = 자동으로 못 한 일의 이유(끝나면 창으로 보여 준다)
+
+        def wlog(m):
+            if str(m).lstrip().startswith(("⚠", "❌")):
+                warns.append(str(m).strip().lstrip("⚠️❌ ").strip())
+            self.log(m)
+
         def work():
             import session
-            session.ensure_tunnel(self.log, vpn_id, vpn_pw)
+            session.ensure_tunnel(wlog, vpn_id, vpn_pw)
             if not homnet.driver_alive(self.driver):
                 self.driver = None
-                self.driver = session.open_homnet(hid, hpw, self.log)
+                self.driver = session.open_homnet(hid, hpw, wlog)
 
             def notify(m):
                 self.q.put(("call", lambda: self._busy_info("직접 해 주실 일", m)))
-            return homnet_draft.create_drafts(self.driver, parts, log=self.log, notify=notify,
+            return homnet_draft.create_drafts(self.driver, parts, log=wlog, notify=notify,
                                               password=hpw)
 
         values_now = self._values()[0]
@@ -2895,20 +3812,58 @@ class App:
 
         def ok(todo):
             self._explain_files_done()
+            saved = self._save_attachments_desktop(all_attach, title)   # 바탕화면 '첨부파일' 폴더에도
+            if saved:
+                todo = list(todo) + [f"첨부파일은 바탕화면에도 저장했습니다: {saved}"]
+            if hwps and not any("첨부:" in s for s in todo):
+                for h in hwps:
+                    pii_guard.remove(h)
+            if attach and not any("첨부:" in s for s in todo):     # 올렸으면 개인정보 파일을 바로 지운다
+                pii_guard.remove(attach)
+                if self.renewal_attach == attach:
+                    self.renewal_attach = ""
             self._write_history(title, receiver, "작성완료(상신 전)")
             self._remember_renewal(file_name, renewal)
             self._carry_over(docs, values_now)
             steps = "\n".join(f"{i}. {s}" for i, s in enumerate(todo, 1))
             self.log("✅ 표준기안문 작성을 마쳤습니다. 브라우저에서 확인하세요.")
-            messagebox.showinfo("작성 완료", f"브라우저에서 다음을 마저 해 주세요.\n\n{steps}")
+            if warns:                  # 첨부·본문 등 자동으로 못 한 일이 있으면 그 이유를 따로 알린다
+                why = "\n".join(f"• {w}" for w in dict.fromkeys(warns))
+                messagebox.showwarning("자동으로 못 한 일이 있습니다",
+                                       f"공문은 작성했지만 아래 일은 자동으로 하지 못했습니다.\n\n[이유]\n{why}\n\n"
+                                       f"[브라우저에서 마저 할 일]\n{steps}")
+            else:
+                messagebox.showinfo("작성 완료", f"브라우저에서 다음을 마저 해 주세요.\n\n{steps}")
 
         def err(ex):
             self._explain_files_done()
             self._write_history(title, receiver, f"실패: {ex}")
-            messagebox.showerror("작성 실패", f"{ex}\n\n[브라우저로 미리보기]에서 본문을 복사해 "
-                                             "직접 붙여 넣을 수도 있습니다.")
+            done = "\n".join(f"• {w}" for w in dict.fromkeys(warns))
+            messagebox.showerror("작성 실패", f"공문 작성을 마치지 못했습니다.\n\n[이유]\n{ex}\n\n"
+                                             f"[해결 방법]\n{draft_fix(ex)}"
+                                             + (f"\n\n[작성 중 남은 기록]\n{done}" if done else "")
+                                             + f"\n\n(자세한 기록: KODAS 데이터\\logs\\app_{dt.date.today():%Y%m%d}.log)")
 
         self.run_bg(work, ok, err, busy="공문 작성 중")
+
+    def _save_attachments_desktop(self, files: list, title: str) -> str:
+        """홈넷에 올린 첨부파일을 바탕화면\\첨부파일\\{날짜} {제목}\\ 에도 둔다(사용자 요청 2026-12-02).
+        돌려주는 값: 저장한 폴더(없으면 '')."""
+        files = [f for f in files if f and os.path.isfile(f)]
+        if not files:
+            return ""
+        import shutil
+        safe = re.sub(r'[\\/:*?"<>|]', "", title).strip()[:80] or "공문"
+        folder = os.path.join(os.path.expanduser("~"), "Desktop", "첨부파일", f"{dt.date.today():%Y-%m-%d} {safe}")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            for f in files:
+                shutil.copy2(f, os.path.join(folder, os.path.basename(f)))
+        except OSError as ex:
+            self.log(f"⚠️ 첨부파일을 바탕화면에 저장하지 못했습니다 — {ex}")
+            return ""
+        self.log(f"📁 첨부파일 {len(files)}개를 바탕화면에 저장했습니다: {folder}")
+        return folder
 
     def _busy_info(self, title, msg):
         """작업 중 창이 안내 창을 가리지 않게 잠깐 숨겼다가 다시 띄운다."""
@@ -2970,6 +3925,11 @@ class App:
             self.log(f"⚠️ 작성 이력 저장 실패: {ex}")
 
     # ================= 대장 문서 모으기 =================
+    def _quality_menu_locked(self):
+        """왼쪽 [품질평가서 작성]·파일 메뉴: 품질평가 체크하기처럼 관리자 로그인 뒤에 연다(2026-12-02).
+        (튜토리얼은 설명만 하므로 _quality_menu를 바로 부른다)"""
+        self._admin_login("품질평가서 작성", self._quality_menu)
+
     def _quality_menu(self, modal: bool = True):
         """[품질평가서 작성]: ① 초안 작성 / ② 폴더링 / ③ 한글파일 작성 중 고른다
         (2026-11-26: 따로 만든 '품질평가서 작성기'의 기능을 KODAS로 합침 — 같은 창·같은 순서).
@@ -2979,6 +3939,12 @@ class App:
             ("② 폴더링", "번호별 증빙을 대장에서 받아\n항목 폴더에 그림으로", self._quality_folder),
             ("③ 한글파일 작성", "1~4권 보고서에\n점수·증빙 사진 넣기", self._quality_report)),
             arrows=True, badge="테스트중", modal=modal)
+
+    def _extras_menu(self):
+        """바로가기 [부가기능]: 스캔파일 관리하기.
+        (권리의무승계 서류 만들기는 2026-12-02 사용자 요청으로 뺌 — 나중에 길잡이 엑셀로 다시 만들 예정, _succession 코드는 남겨 둠)"""
+        return self._choice_menu("부가기능", (
+            ("스캔파일 관리하기", "자동으로 PDF 비밀번호 걸기,\n자동으로 스캔 이미지 용량 줄이기", self._lock_dialog),))
 
     QUALITY_APP_KEYS = ("quality_xlsx", "quality_prev_xlsx", "quality_ledger_year", "quality_extra_xlsx_list",
                         "quality_my_items", "file_pws", "quality_chief", "wise_complex", "wise_basic_complexes")
@@ -3060,14 +4026,78 @@ class App:
 
     ADMIN_PW_SHA256 = "71317b8d10ebdc84abb38f9426269b71e441c145a8e710a9deb9f9da302fc867"   # 관리자 비밀번호(해시)
 
+    def _open_quality_check(self):
+        """품질평가 체크하기 창(관리자 로그인 뒤). 이미 열려 있으면 앞으로."""
+        import quality_check_view
+        w = getattr(self, "_qcheck_win", None)
+        if w is not None and w.winfo_exists():
+            w.deiconify()
+            w.lift()
+            return
+        self._qcheck_win = quality_check_view.QualityCheckDialog(
+            self.root, self.cfg, self.k, self.log, save_cfg=self._save_settings,
+            templates=self.templates, write_doc=self._write_from_check, homnet_run=self._quality_homnet,
+            make_template=self._template_from_pdf, get_templates=lambda: self.templates,
+            add_mydoc=self._add_mydoc_from_check)
+
+    def _add_mydoc_from_check(self, t, cycle: str = "연간"):
+        """품질평가 체크하기에서 대장 공문으로 넣은 서식을 [나의 공문 작성] 목록에도 넣는다(이미 있으면 그대로).
+        주기: 월별 → 매월, 분기 → 분기별, 그 밖 → 일반."""
+        import work_schedule as ws
+        path = ws.merged_path()
+        tasks = ws.load(path, ws.merged_defaults)
+        key = self._tpl_key(t)
+        if any(x.get("tpl") == key for x in tasks):
+            return
+        task = ws.new_task(t.label, {"월별": "매월", "분기": "분기별"}.get(cycle, "일반"))
+        task["tpl"] = key
+        tasks.append(task)
+        ws.save(tasks, path)
+        boards = getattr(self, "mydocs_boards", None)     # 열려 있는 나의 공문 목록은 파일을 다시 읽는다
+        if boards:
+            try:
+                boards[0].reload()
+            except Exception:
+                pass
+
+    def _template_from_pdf(self, pdf: str):
+        """품질평가 체크하기: 대장에서 받은 공문 PDF를 [나의 공문 업로드]처럼 서식으로 만들고 그 서식을 돌려준다."""
+        import pdf_import
+        dtpl.KNOWN_INFO = self._info_values()     # 관리소·단지명·담당자·전화번호 글자는 {…} 칸으로
+        dest = os.path.join(paths.template_dir(), dtpl.COLLECTED_DIR)
+        made, _failed = pdf_import.import_pdfs([pdf], dest, self.log)
+        if not made:
+            return None
+        self._load_templates()
+        want = os.path.normcase(os.path.abspath(made[0]))
+        return next((t for t in self.templates if os.path.normcase(os.path.abspath(t.path)) == want), None)
+
+    def _write_from_check(self, t):
+        """품질평가 체크하기 [공문 작성하기]: 그 서식으로 공문 작성 화면을 연다(체크 창은 뒤로)."""
+        idx = next((i for i, x in enumerate(self.templates) if x.file_name == t.file_name), None)
+        if idx is None:
+            messagebox.showwarning("공문 작성하기", f"서식을 찾지 못했습니다: {t.label}", parent=self.root)
+            return
+        self._set_area(self.templates[idx].area)
+        self._pick_template(idx)
+        w = getattr(self, "_qcheck_win", None)
+        if w is not None and w.winfo_exists():
+            w.lower()
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
     def _quality_check(self):
         """홈 [품질평가 체크하기]: 아직 테스트 중 — '준비 중' 안내와 관리자 로그인 창.
         관리자 비밀번호가 맞으면 이번 실행 동안 self.quality_admin = True (체크 기능은 만드는 중)."""
+        self._admin_login("품질평가 체크하기", self._open_quality_check)
+
+    def _admin_login(self, title: str, then):
+        """관리자 로그인 창. 비밀번호가 맞으면 이번 실행 동안 self.quality_admin = True 로 두고 then()을 부른다
+        (한 번 로그인하면 품질평가 체크하기·품질평가서 작성 모두 다시 묻지 않는다)."""
         import hashlib
-        title = "품질평가 체크하기"
         if getattr(self, "quality_admin", False):
-            messagebox.showinfo(title, "관리자로 로그인되어 있습니다.\n\n품질평가 체크하기는 아직 테스트 중입니다.",
-                                parent=self.root)
+            then()
             return
         dlg = tk.Toplevel(self.root)
         dlg.title(title)
@@ -3095,9 +4125,8 @@ class App:
                 return
             self.quality_admin = True
             dlg.destroy()
-            self.log("🔓 관리자로 로그인했습니다 (품질평가 체크하기 · 테스트 중).")
-            messagebox.showinfo(title, "관리자로 로그인했습니다.\n\n품질평가 체크하기는 아직 테스트 중입니다.",
-                                parent=self.root)
+            self.log(f"🔓 관리자로 로그인했습니다 ({title} · 테스트 중).")
+            then()
         ttk.Button(box, text="로그인", style="Accent.TButton", command=login).grid(row=1, column=2)
         pw.bind("<Return>", login)
         ttk.Button(dlg, text="닫기", command=dlg.destroy).pack(anchor="e", pady=(14, 0))
@@ -3216,6 +4245,49 @@ class App:
             dlg.grab_set()
         return dlg
 
+    def _work_records(self):
+        """바로가기 [임대 담당자 업무기록]: 자격검증 기록 / 예비입주자 관리 중 고른다(사용자 요청 2026-12-03)."""
+        return self._choice_menu("임대 담당자 업무기록", (
+            ("자격검증 기록", "갱신계약·주택정기·명의변경\n검증결과 적기", self._verify_log),
+            ("예비입주자 관리", "해약 세대 예비자 안내부터\n계약·입주까지 적기", self._waitlist)))
+
+    def _open_types(self):
+        """환경 설정 › 단지기본정보의 평형 칸(접힌 곳을 펼치고 평형1에 커서)."""
+        self._show_complex()
+        self._fold_more(show=True)
+        self.root.deiconify()
+        self.root.lift()
+        self.root.update_idletasks()
+        cv = self.types_box.master.master.master            # 평형 묶음 → 접는 곳 → 안쪽 틀 → 스크롤 영역
+        y = self.types_box.winfo_rooty() - self.types_box.master.master.winfo_rooty()
+        cv.yview_moveto(max(0, y - 40) / max(1, self.types_box.master.master.winfo_height()))
+        self.root.focus_force()
+        self.complex_entries["평형1"].focus_set()
+
+    def _open_types_wait(self):
+        """예비입주자 관리에서 평형을 넣으러 갈 때: 저장하면 표로 돌아간다."""
+        self._types_for_wait = True
+        self._open_types()
+
+    def _waitlist(self):
+        """예비입주자 관리 창. 이미 열려 있으면 앞으로."""
+        import waitlist_view
+        win = getattr(self, "_wait_win", None)
+        if win is not None and win.winfo_exists():
+            win.deiconify()
+            win.lift()
+            win.focus_force()
+            return
+        before = set(self.root.winfo_children())
+        try:
+            self._wait_win = waitlist_view.WaitlistDialog(self.root, self.cfg, self.k, on_types=self._open_types_wait,
+                                                         on_change=self._home_changed)
+        except (OSError, ValueError) as ex:          # 저장 파일을 읽지 못하면 덮어쓰지 않게 열지 않는다
+            for w in set(self.root.winfo_children()) - before:
+                w.destroy()
+            messagebox.showerror("예비입주자 관리", "저장해 둔 예비입주자 기록을 읽지 못했습니다(파일은 그대로 두었습니다).\n"
+                                                f"KODAS 데이터 폴더의 예비입주자.json\n\n{ex}", parent=self.root)
+
     def _verify_log(self):
         """바로가기 [자격검증 기록]: 주민등록 검증결과(갱신·주택정기·명의변경) 기록(KODAS 안에 따로 저장)."""
         import verify_view
@@ -3225,7 +4297,7 @@ class App:
             win.lift()
             win.focus_force()
             return
-        self._verify_win = verify_view.VerifyDialog(self.root, self.cfg, self.k)
+        self._verify_win = verify_view.VerifyDialog(self.root, self.cfg, self.k, on_change=self._home_changed)
 
         def closed(e):
             if e.widget is self._verify_win:
@@ -3234,6 +4306,19 @@ class App:
                 if getattr(self, "record_label", None) is not None:
                     self._load_verify_book()
         self._verify_win.bind("<Destroy>", closed)
+
+    def _succession(self):
+        """바로가기 [권리의무승계 서류 만들기]: 입력칸 → 권리의무승계 양식(엑셀) 입력시트 → 새 엑셀 파일.
+        이름·주민번호·연락처는 저장하지 않는다(개인정보 원칙). 관리소 주소·형별현황만 설정에 남긴다."""
+        import succession_view
+        win = getattr(self, "_succession_win", None)
+        if win is not None and win.winfo_exists():
+            win.deiconify()
+            win.lift()
+            win.focus_force()
+            return
+        self._succession_win = succession_view.SuccessionDialog(self.root, self.cfg, self.k,
+                                                                on_save=self._save_settings, log=self.log)
 
     def _quality_homnet(self, job, on_ok, on_err):
         """품질평가 초안: 홈넷에 로그인(필요하면 VPN 먼저)한 뒤 job(driver, log)를 작업 스레드에서 돌린다."""
@@ -3669,7 +4754,7 @@ class App:
     # 바로가기 [사용 방법] · 메뉴 [도움말 → 사용 방법]: 기능별 자세한 사용법(사용 설명서는 기능 소개만 하고 여기로 안내한다)
     HELP_SECTIONS = (
         ("처음 한 번 — 단지기본정보", (
-            "바로가기 [단지기본정보] 또는 왼쪽 아래 관리소 카드를 누릅니다. 여기 넣은 값은 모든 공문의 빈칸에 자동으로 들어갑니다.",
+            "왼쪽 [환경 설정] → [단지기본정보 열기], 또는 왼쪽 아래 관리소 카드를 누릅니다. 여기 넣은 값은 모든 공문의 빈칸에 자동으로 들어갑니다.",
             "[단지명]만 넣으면 관리소명·약칭은 자동으로 만들어집니다(예: 광주우산3 → 광주우산3관리소, 우산3).",
             "담당자 이름·전화번호, 공급유형, 동 범위, 평형·세대수, 계좌·업체를 넣습니다. 평형이 더 있으면 [➕ 평형 추가]로 칸을 늘립니다.",
             "마우스 휠로 내려 홈넷 아이디(사번)·비밀번호를 넣습니다. 다 넣었으면 [저장]. 공문은 홈넷에 먼저 로그인한 뒤(사무실 밖은 VPN 접속 후) 작성합니다.",
@@ -3696,12 +4781,19 @@ class App:
             "서식이 만들어져 서식 고르기의 각 분야 'PDF로 넣은 서식' 묶음에 들어갑니다. "
             "이름·동호수·연락처·날짜는 공문 쓸 때 넣는 칸이 됩니다.",
             "남은 개인정보가 없는지 처음 쓰기 전에 한 번 훑어보세요.")),
-        ("임대담당자 자격검증 기록하기", (
-            "바로가기 [임대담당자 자격검증 기록하기]를 누릅니다.",
+        ("임대 담당자 업무기록", (
+            "바로가기 [임대 담당자 업무기록]을 누르고 [자격검증 기록]과 [예비입주자 관리] 중에서 고릅니다.",
             "자격검증 기록: 갱신계약·주택정기·명의변경 주민등록 검증결과를 표로 적습니다. 칸을 두 번 누르거나 바로 글자를 치면 고치고, "
             "Enter·Tab으로 저장하며 옮겨 갑니다. [＋ 행 추가]·[행 삭제]로 줄을 늘리고 지웁니다.",
             "[⬇ 엑셀로 받기]로 엑셀 파일로 받고, 고친 엑셀은 [⬆ 엑셀 올려 적용]으로 다시 넣습니다(시트 이름·칸 제목은 바꾸지 마세요).",
+            "갱신계약은 요청일부터 7일 안에 범정부 송신을 적지 않았거나, 송신한 뒤 조사완료일이 비어 있으면(송신 40일 뒤가 예상일) 홈 [이달의 업무]에 나옵니다. 날짜를 적으면 사라집니다.",
             "기록한 차수·요청일·요청건수는 갱신계약·주택소유 정기검색 공문을 쓸 때 자동으로 들어갑니다.",
+            "예비입주자 관리: 해약·명도한 세대에 예비자를 안내하고 계약·입주까지 적는 표입니다. 칸을 누르면 바로 적고 저장됩니다. "
+            "계약 안내일을 넣으면 체결기한(14일 뒤), 계약일을 넣으면 입주일(한 달 뒤)이 채워집니다(고칠 수 있음).",
+            "날짜는 달력에서 고르거나 숫자만 칩니다(124·1204 → 올해 12월 4일, 1월 24일은 0124). "
+            "노란 칸은 다음에 할 일, 빨간 줄은 공사·보류입니다. 담당자 확인에서 '입주완료'를 고르거나 [완료로 보내기]를 누르면 숨기고, 지연(보수공사·잔금)을 고르면 이유가 홈 [이달의 업무]에 나옵니다. "
+            "계약일을 안 적은 세대의 체결기한과, 계약한 세대의 입주기한(입주일, 비었으면 계약일부터 한 달)은 홈 [이달의 업무]에 나옵니다. "
+            "쓰던 엑셀은 [⬆ 엑셀 가져오기]로 넣습니다. 이름은 화면에 다 보이고, 파일에는 이 PC에서만 풀리는 암호로 저장합니다.",
             "할 일 체크(임대업무 일정표)는 왼쪽 메뉴 [나의 공문 작성]의 '나의 공문·업무 일정표'에서 합니다.")),
         ("품질평가서 작성", (
             "왼쪽 메뉴 [품질평가서 작성]을 누르고 ① 초안 작성 → ② 폴더링 → ③ 한글파일 작성 차례로 진행합니다(테스트 중).",
@@ -3722,11 +4814,12 @@ class App:
 
     def _show_help(self):
         """[사용 방법]: 기능 카드 중 하나를 누르면 그 기능의 튜토리얼(화면을 직접 열고 강조)을 보여 준다.
-        아래 버튼: [처음부터 전체 보기](처음 시작 튜토리얼) · [글로 된 사용 방법](예전 스크롤 창)."""
+        아래 버튼: [처음부터 전체 보기](모든 기능 튜토리얼) · [글로 된 사용 방법](예전 스크롤 창)."""
         if getattr(self, "tutorial_on", None):
             return
         cards = [(f"{n}. {p}", sub, lambda p=p: self.root.after(50, lambda: self._tutorial(p)))
-                 for n, (p, sub) in enumerate(self.TUTORIAL_PARTS, 1)]
+                 for n, (p, sub) in enumerate([x for x in self.TUTORIAL_PARTS
+                                               if x[0] not in self.TUTORIAL_HIDDEN], 1)]
         self._choice_menu("사용 방법", cards, cols=3,
                           subtitle="궁금한 기능을 누르면 그 화면을 직접 열어 차례로 짚어 드립니다.",
                           buttons=(("▶ 처음부터 전체 보기", lambda: self.root.after(50, self._tutorial)),
@@ -3830,8 +4923,9 @@ class App:
             "  {날짜:만료일|일} → 2026년 11월 6일   |월 → 2026년 11월   |점 → 2026.11.06.\n"
             "  {입력:차수} — 직접 적는 칸   {숫자:수량=10} — 숫자(처음 값 10)   {금액:청구액} — 금○원(금…원)\n"
             "  {계산:금액=수량*단가} — 다른 칸으로 계산   {단지:관리소명} — 단지기본정보의 값\n"
-            "  {선택:형별=36|46|51|59} — 체크해서 고르는 칸(여러 개 → '36, 51')   "
+            "  {선택:항목=가|나|다} — 체크해서 고르는 칸(여러 개 → '가, 다')   "
             "표 줄의 {선택값:형별} — 고른 것마다 그 줄을 하나씩   "
+            "{선택:형별=단지:형} — 단지기본정보 평형을 형으로 묶어 고르기(36.67 → 36)   "
             "{선택:형별=단지:평형|형} — 단지기본정보 평형에서 고르기(|형 51 · |면적 51.93 · |형별 51형(전용면적 51.93㎡))\n"
             "  머리말 '분야: 시설' → 시작 화면 분야,  '주기: 매월'·'주기: 매주' → 매월·매주 작성 묶음\n\n"
             "표\n"
@@ -3864,23 +4958,36 @@ class App:
         self.photo_new = False
         self._photo_thumb = None
 
-        # 내 데이터: 설정·서식·기록을 파일 하나로 내려받고, 다른 PC·새 KODAS에서 등록해 그대로 쓴다
+        # 단지기본정보(계정·단지·평형·결재정보·계좌·업체): 환경 설정에서 연다(사용자 요청 2026-12-02)
+        ttk.Label(tab, text="단지기본정보", font=(ui_kit.FONT, 13, "bold")).pack(anchor="w")
+        ttk.Label(tab, foreground=SUB, text="홈넷 계정 · 관리소·단지명 · 평형·세대수 · 결재정보 기본값 · 계좌·업체를 넣습니다. "
+                                             "여기 값은 모든 공문의 빈칸에 자동으로 들어갑니다.").pack(anchor="w", pady=(2, 8))
+        ttk.Button(tab, text="단지기본정보 열기", style="Accent.TButton",
+                   command=self._show_complex).pack(anchor="w")
+        ttk.Separator(tab).pack(fill="x", pady=(14, 10))
+        # 내 데이터: 설정·서식·기록을 파일 하나로 저장하고, 다른 PC·새 KODAS에서 가져와 그대로 쓴다
         ttk.Label(tab, text="내 데이터", font=(ui_kit.FONT, 13, "bold")).pack(anchor="w")
-        ttk.Label(tab, foreground=SUB, text="[내 데이터 내려받기]: 단지기본정보·환경 설정·서식(고친 서식 포함)·자격검증 기록·"
-                                             "나의공문·업무일정·품질평가 대장을 zip 파일 하나로 저장합니다.\n"
-                                             "[내 데이터 등록하기]: 내려받은 파일을 고르면 그 설정 그대로 KODAS가 다시 켜집니다"
+        ttk.Label(tab, foreground=SUB, text="[데이터 가져오기]: 저장해 둔 파일을 고르면 그 설정 그대로 KODAS가 다시 켜집니다"
                                              "(지금 데이터는 먼저 백업). 다른 PC에서는 홈넷 비밀번호만 다시 넣어 주세요.\n"
-                                             "[데이터 초기화]: 단지기본정보를 포함한 모든 데이터를 지우고 처음 상태로 다시 시작합니다(먼저 내려받아 두세요).\n"
+                                             "[데이터 저장하기]: 단지기본정보·환경 설정·서식(고친 서식 포함)·자격검증 기록·"
+                                             "나의공문·업무일정·품질평가 대장을 zip 파일 하나로 저장합니다.\n"
+                                             "[데이터 초기화]: 단지기본정보를 포함한 모든 데이터를 지우고 처음 상태로 다시 시작합니다(먼저 저장해 두세요).\n"
                                              "자동 백업: 한 달마다 KODAS.exe 옆 'KODAS 자동백업' 폴더에 저장합니다(초기화해도 남음, 최근 12개). "
-                                             "되살릴 때는 [내 데이터 등록하기]에서 그 파일을 고르세요."
+                                             "되살릴 때는 [데이터 가져오기]에서 그 파일을 고르세요."
                   ).pack(anchor="w", pady=(2, 8))
         b2 = ttk.Frame(tab)
         b2.pack(anchor="w")
-        ttk.Button(b2, text="내 데이터 내려받기", style="Accent.TButton", command=self._export_data).pack(side="left")
-        ttk.Button(b2, text="내 데이터 등록하기", style="Accent.TButton", command=self._import_data).pack(side="left", padx=8)
+        ttk.Button(b2, text="데이터 가져오기", style="Accent.TButton", command=self._import_data).pack(side="left")
+        ttk.Button(b2, text="데이터 저장하기", style="Accent.TButton", command=self._export_data).pack(side="left", padx=8)
         ttk.Style(self.root).configure("Danger.TButton", foreground="#c62828")
         ttk.Button(b2, text="데이터 초기화", style="Danger.TButton", command=self._reset_data).pack(side="left", padx=(16, 0))
         ttk.Button(b2, text="자동 백업 폴더 열기", command=self._open_auto_backup).pack(side="left", padx=(16, 0))
+        ttk.Separator(tab).pack(fill="x", pady=(14, 10))
+        # 컴퓨터 켤 때 KODAS 자동 켜기(시작프로그램 바로가기, 사용자 요청 2026-12-08)
+        ttk.Label(tab, text="자동 켜기", font=(ui_kit.FONT, 13, "bold")).pack(anchor="w")
+        self.autostart_var = tk.BooleanVar(value=autostart.enabled())
+        ttk.Checkbutton(tab, text="컴퓨터를 켜면 KODAS 자동으로 켜기", variable=self.autostart_var,
+                        command=self._toggle_autostart).pack(anchor="w", pady=(4, 0))
         ttk.Separator(tab).pack(fill="x", pady=(14, 10))
         ttk.Label(tab, text="디자인", font=(ui_kit.FONT, 13, "bold")).pack(anchor="w")
         ttk.Label(tab, foreground=SUB, text="마음에 드는 디자인을 누르고 [저장하고 다시 시작]을 누르면 "
@@ -4024,7 +5131,7 @@ class App:
         import data_backup
         self._save_settings()                  # 지금 화면의 설정까지 담는다
         dst = filedialog.asksaveasfilename(
-            parent=self.root, title="내 데이터 내려받기", defaultextension=".zip",
+            parent=self.root, title="데이터 저장하기", defaultextension=".zip",
             initialdir=os.path.join(os.path.expanduser("~"), "Desktop"), initialfile=data_backup.default_name(),
             filetypes=[("zip 파일", "*.zip")])
         if not dst:
@@ -4032,16 +5139,16 @@ class App:
         try:
             n = data_backup.export_zip(dst)
         except Exception as e:
-            messagebox.showerror("내 데이터 내려받기", f"저장하지 못했습니다.\n{e}", parent=self.root)
+            messagebox.showerror("데이터 저장하기", f"저장하지 못했습니다.\n{e}", parent=self.root)
             return
-        self.log(f"💾 내 데이터를 내려받았습니다: {dst} (파일 {n}개)")
-        messagebox.showinfo("내 데이터 내려받기", f"파일 {n}개를 저장했습니다.\n{dst}\n\n"
-                            "다른 PC나 새 KODAS의 [환경 설정 → 내 데이터 등록하기]에서 이 파일을 고르면 됩니다.",
+        self.log(f"💾 내 데이터를 저장했습니다: {dst} (파일 {n}개)")
+        messagebox.showinfo("데이터 저장하기", f"파일 {n}개를 저장했습니다.\n{dst}\n\n"
+                            "다른 PC나 새 KODAS의 [환경 설정 → 데이터 가져오기]에서 이 파일을 고르면 됩니다.",
                             parent=self.root)
 
     def _import_data(self):
         import data_backup
-        src = filedialog.askopenfilename(parent=self.root, title="내 데이터 등록하기 — 내려받은 zip 고르기",
+        src = filedialog.askopenfilename(parent=self.root, title="데이터 가져오기 — 저장한 zip 고르기",
                                          initialdir=os.path.join(os.path.expanduser("~"), "Desktop"),
                                          filetypes=[("zip 파일", "*.zip"), ("모든 파일", "*.*")])
         if not src:
@@ -4049,11 +5156,11 @@ class App:
         try:
             info = data_backup.check_zip(src)
         except data_backup.DataError as e:
-            messagebox.showerror("내 데이터 등록하기", str(e), parent=self.root)
+            messagebox.showerror("데이터 가져오기", str(e), parent=self.root)
             return
         made = str(info.get("made", "")).replace("T", " ")
-        if not messagebox.askyesno("내 데이터 등록하기",
-                                   f"{os.path.basename(src)}\n(내려받은 때 {made or '알 수 없음'}, 파일 {len(info['names'])}개)\n\n"
+        if not messagebox.askyesno("데이터 가져오기",
+                                   f"{os.path.basename(src)}\n(저장한 때 {made or '알 수 없음'}, 파일 {len(info['names'])}개)\n\n"
                                    "지금 KODAS의 설정·서식·기록을 이 파일 내용으로 바꾸고 다시 시작할까요?\n"
                                    "지금 데이터는 '백업' 폴더에 먼저 남겨 둡니다.\n작성 중인 공문은 저장되지 않습니다.",
                                    parent=self.root):
@@ -4061,9 +5168,9 @@ class App:
         try:
             n, backup = data_backup.import_zip(src)
         except Exception as e:
-            messagebox.showerror("내 데이터 등록하기", f"등록하지 못했습니다.\n{e}", parent=self.root)
+            messagebox.showerror("데이터 가져오기", f"가져오지 못했습니다.\n{e}", parent=self.root)
             return
-        messagebox.showinfo("내 데이터 등록하기", f"파일 {n}개를 등록했습니다. KODAS를 다시 시작합니다.\n"
+        messagebox.showinfo("데이터 가져오기", f"파일 {n}개를 가져왔습니다. KODAS를 다시 시작합니다.\n"
                             f"(이전 데이터 백업: {backup})", parent=self.root)
         self.root.destroy()                    # 설정을 다시 저장하지 않고 닫는다(등록한 설정을 덮지 않게)
         self._relaunch()
@@ -4078,7 +5185,7 @@ class App:
             return
         if not messagebox.askokcancel(
                 title,
-                "내 데이터 내려받기 후 초기화 진행하여 주시기 바랍니다.\n\n"
+                "[데이터 저장하기]를 먼저 한 뒤 초기화를 진행하여 주시기 바랍니다.\n\n"
                 "초기화하면 아래 내용이 모두 지워지고, KODAS가 처음 설치한 상태로 다시 시작합니다.\n"
                 "  · 단지기본정보(관리소·단지·평형·계좌·업체·결재정보)와 홈넷 계정\n"
                 "  · 환경 설정(디자인)·고친 서식·PDF로 넣은 서식\n"
@@ -4165,10 +5272,256 @@ class App:
         # 새 exe는 자기 임시 폴더(_MEI)를 따로 풀어야 한다(_relaunch가 물려받은 환경을 지운다)
         self._relaunch()
 
+    # ================= 부가기능: 스캔파일 관리하기 (PDF 암호 · 이미지 용량 줄이기) =================
+    SCAN_PW_DEFAULT = "981101"
+    SCAN_TITLE = "스캔파일 관리하기"
+
+    def _scan_lock_cfg(self) -> tuple[dict, str]:
+        """(설정, 풀어 낸 암호). 암호는 PC별 키로 암호화해 둔다(다른 PC에선 다시 입력)."""
+        sc = dict(self.cfg.get("scan_lock") or {})
+        pw = ""
+        if sc.get("pw"):
+            try:
+                from app_config import decrypt
+                pw = decrypt(sc["pw"])
+            except Exception:
+                pw = ""
+        return sc, pw
+
+    @staticmethod
+    def _scan_active(sc: dict, pw: str) -> bool:
+        """폴더 지켜보기가 할 일이 있는지(PDF 암호 또는 이미지 줄이기)."""
+        return bool(sc.get("folder")) and ((sc.get("on") and pw) or (sc.get("shrink_on") and App._cfg_shrink_kb(sc))
+                                           or scan_resident.cfg_pdf_kb(sc))
+
+    def _start_scan_lock(self):
+        """스캔 폴더 지켜보기는 상주 모드(KODAS.exe --scan, 오른쪽 아래 아이콘)가 한다.
+        설치돼 있는데 꺼져 있으면 켠다. 설정을 바꾸면 상주 모드가 설정 파일을 다시 읽는다."""
+        self.scan_watcher = None
+        try:
+            sc, pw = self._scan_lock_cfg()
+            if not self.cfg.get("scan_resident_moved"):      # 예전(KODAS 안에서 지켜보던) 설정이 켜져 있으면 한 번 옮긴다
+                self.cfg["scan_resident_moved"] = True
+                settings_store.set_value("scan_resident_moved", True)
+                if self._scan_active(sc, pw) and not scan_resident.installed():
+                    scan_resident.install()
+                    self.log("스캔파일 관리를 상주 모드로 옮겼습니다(오른쪽 아래 아이콘, PC 켤 때 자동 실행).")
+                    return
+            if scan_resident.installed():
+                scan_resident.start()
+        except Exception as ex:
+            self.log(f"⚠️ 스캔파일 관리를 켜지 못했습니다 — {type(ex).__name__} {ex}")
+
+    def _check_scan_flag(self):
+        """아이콘 [설정 열기]를 누르면 표시 파일이 생긴다 → 스캔파일 관리하기 창을 연다."""
+        flag = os.path.join(paths.data_dir(), scan_resident.OPEN_FLAG)
+        if os.path.isfile(flag):
+            try:
+                os.remove(flag)
+            except OSError:
+                pass
+            self.root.deiconify()
+            self.root.lift()
+            self._lock_dialog()
+        self.root.after(1000, self._check_scan_flag)
+
+    def _scan_win(self):
+        win = getattr(self, "_lock_win", None)
+        return win if win is not None and win.winfo_exists() else self.root
+
+    def _lock_dialog(self):
+        """부가기능 [스캔파일 관리하기]: 스캔 폴더 자동 처리 설정."""
+        win = getattr(self, "_lock_win", None)
+        if win is not None and win.winfo_exists():
+            win.deiconify()
+            win.lift()
+            return
+        new_install = False
+        if not scan_resident.installed():            # 처음 누르면 바로 설치(PC 켤 때 자동 실행 + 지금 켜기)
+            try:
+                scan_resident.install()
+                new_install = True
+                self.log("스캔파일 관리를 설치했습니다(PC를 켤 때마다 자동 실행, 오른쪽 아래 아이콘).")
+            except Exception as ex:
+                messagebox.showerror(self.SCAN_TITLE, f"설치하지 못했습니다.\n{ex}", parent=self.root)
+                return
+        win = self._lock_win = tk.Toplevel(self.root)
+        win.title(self.SCAN_TITLE)
+        if new_install:
+            win.after(600, lambda: messagebox.showinfo(
+                self.SCAN_TITLE, "스캔파일 관리를 설치했습니다.\n\n"
+                                 "이제 PC를 켤 때마다 자동으로 실행되고, KODAS를 닫아도 계속 동작합니다.\n"
+                                 "화면 오른쪽 아래 아이콘을 오른쪽 클릭하면 설정 열기·기록 보기·제거·종료 메뉴가 있습니다.\n\n"
+                                 "스캔 폴더·비밀번호·최대 용량을 확인하고 [저장하고 적용]을 눌러 주세요.", parent=win))
+        win.transient(self.root)
+        win.resizable(False, False)
+        win.configure(background=ui_kit.PAGE)
+        f = ttk.Frame(win, padding=(20, 16))
+        f.pack(fill="both", expand=True)
+        self._build_scan_lock_settings(f)
+        win.update_idletasks()
+        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - win.winfo_reqwidth()) // 2)
+        win.geometry(f"+{x}+{self.root.winfo_rooty() + 60}")
+
+    @staticmethod
+    def _cfg_shrink_kb(sc: dict) -> int:
+        """설정의 최대 용량(KB). 예전 설정(MB)도 KB로 바꿔 읽는다."""
+        try:
+            if sc.get("shrink_kb"):
+                return max(0, int(float(sc["shrink_kb"])))
+            if sc.get("shrink_mb"):
+                return max(0, int(float(sc["shrink_mb"]) * 1024))
+        except (TypeError, ValueError):
+            pass
+        return 0
+
+    def _shrink_kb(self) -> int:
+        try:
+            v = int(float(self.scan_shrink_kb.get().strip().replace(",", "")))
+        except ValueError:
+            return 0
+        return v if v > 0 else 0
+
+    def _build_scan_lock_settings(self, tab):
+        sc, pw = self._scan_lock_cfg()
+        ttk.Label(tab, text="스캔 폴더 자동 처리", font=(ui_kit.FONT, 13, "bold")).pack(anchor="w")
+        ttk.Label(tab, foreground=SUB, text="스캔 폴더에 새로 들어온 파일을 자동으로 처리해 같은 이름으로 저장합니다(원본을 바꿈).\n"
+                                             "· PDF: 최대 용량보다 크면 먼저 용량을 줄이고, 열기 비밀번호를 겁니다(이미 암호가 걸린 PDF는 그대로).\n"
+                                             "· 이미지(JPG·PNG·TIFF·BMP): 최대 용량보다 크면 화질·크기를 낮춰 그 용량 이하로 줄입니다.\n"
+                                             "PC를 켜면 자동으로 실행돼(오른쪽 아래 아이콘) KODAS를 닫아도 지켜보고, 꺼져 있을 때 스캔한 파일은 다음에 처리합니다. "
+                                             "기능을 켜기 전부터 있던 파일은 건드리지 않습니다."
+                  ).pack(anchor="w", pady=(2, 8))
+        self.scan_on = tk.BooleanVar(value=bool(sc.get("on")))
+        self.scan_folder = tk.StringVar(value=sc.get("folder", ""))
+        self.scan_pw = tk.StringVar(value=pw or ("" if sc else self.SCAN_PW_DEFAULT))
+        self.scan_shrink_on = tk.BooleanVar(value=bool(sc.get("shrink_on")))
+        self.scan_shrink_kb = tk.StringVar(value=str(self._cfg_shrink_kb(sc) or 1000))
+        self.scan_pdf_on = tk.BooleanVar(value=bool(sc.get("pdf_shrink_on")))
+        self.scan_pdf_kb = tk.StringVar(value=str(sc.get("pdf_shrink_kb") or 1000))
+        g = ttk.Frame(tab)
+        g.pack(anchor="w")
+        ttk.Label(g, text="스캔 폴더", font=FONT_B).grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
+        ttk.Entry(g, textvariable=self.scan_folder, width=52).grid(row=0, column=1, columnspan=2, sticky="w", pady=3)
+
+        def pick():
+            d = filedialog.askdirectory(title="스캔 파일이 저장되는 폴더 고르기", parent=self._scan_win(),
+                                        initialdir=self.scan_folder.get() or os.path.expanduser("~"))
+            if d:
+                self.scan_folder.set(os.path.normpath(d))
+        ttk.Button(g, text="폴더 고르기", command=pick).grid(row=0, column=3, sticky="w", padx=8)
+        ttk.Checkbutton(g, text="PDF에 자동으로 비밀번호 걸기", variable=self.scan_on).grid(
+            row=1, column=0, columnspan=4, sticky="w", pady=(8, 2))
+        ttk.Label(g, text="비밀번호", font=FONT_B).grid(row=2, column=0, sticky="e", padx=(0, 8), pady=3)
+        pw_entry = ttk.Entry(g, textvariable=self.scan_pw, width=24, show="●")
+        pw_entry.grid(row=2, column=1, sticky="w", pady=3)
+        show = tk.BooleanVar(value=False)
+        ttk.Checkbutton(g, text="비밀번호 보기", variable=show,
+                        command=lambda: pw_entry.config(show="" if show.get() else "●")).grid(
+            row=2, column=2, sticky="w", padx=8)
+        ttk.Checkbutton(g, text="스캔 PDF 용량 자동으로 줄이기", variable=self.scan_pdf_on).grid(
+            row=3, column=0, columnspan=4, sticky="w", pady=(8, 2))
+        ttk.Label(g, text="최대 용량", font=FONT_B).grid(row=4, column=0, sticky="e", padx=(0, 8), pady=3)
+        pz = ttk.Frame(g)
+        pz.grid(row=4, column=1, columnspan=3, sticky="w", pady=3)
+        ttk.Spinbox(pz, textvariable=self.scan_pdf_kb, from_=100, to=50000, increment=100, width=8).pack(side="left")
+        ttk.Label(pz, text="KB   (이보다 큰 PDF는 쪽 이미지의 화질·해상도를 낮춰 줄입니다. 글자를 읽을 수 있는 만큼만)",
+                  foreground=SUB).pack(side="left", padx=6)
+        ttk.Checkbutton(g, text="스캔 이미지(JPG·PNG·TIFF·BMP) 용량 자동으로 줄이기", variable=self.scan_shrink_on).grid(
+            row=5, column=0, columnspan=4, sticky="w", pady=(8, 2))
+        ttk.Label(g, text="최대 용량", font=FONT_B).grid(row=6, column=0, sticky="e", padx=(0, 8), pady=3)
+        sz = ttk.Frame(g)
+        sz.grid(row=6, column=1, columnspan=3, sticky="w", pady=3)
+        ttk.Spinbox(sz, textvariable=self.scan_shrink_kb, from_=50, to=50000, increment=100, width=8).pack(side="left")
+        ttk.Label(sz, text="KB   (이보다 큰 이미지를 이 용량 이하로 줄입니다. 예: 500, 1000 — 1000KB ≈ 1MB)", foreground=SUB).pack(
+            side="left", padx=6)
+        b = ttk.Frame(tab)
+        b.pack(anchor="w", pady=(10, 0))
+        ttk.Button(b, text="저장하고 적용", style="Accent.TButton", command=self._save_scan_lock).pack(side="left")
+        self.scan_state = ttk.Label(b, foreground=SUB)
+        self.scan_state.pack(side="left", padx=10)
+        ttk.Button(b, text="제거", command=self._uninstall_scan).pack(side="left", padx=(20, 0))
+        self._show_scan_state()
+        tab.after(3000, self._show_scan_state)       # 막 켠 상주 모드가 뜨는 데 몇 초 걸린다
+
+    def _uninstall_scan(self):
+        win = self._scan_win()
+        if not messagebox.askyesno(self.SCAN_TITLE, "스캔파일 관리를 제거할까요?\n"
+                                                    "(PC를 켤 때 자동으로 실행되지 않고, 오른쪽 아래 아이콘도 꺼집니다.\n"
+                                                    " 설정과 처리한 파일은 그대로 — 다시 누르면 다시 설치됩니다)", parent=win):
+            return
+        scan_resident.uninstall()
+        self.log("스캔파일 관리를 제거했습니다.")
+        if win is not self.root:
+            win.destroy()
+
+    def _show_scan_state(self):
+        lab = getattr(self, "scan_state", None)
+        if lab is None or not lab.winfo_exists():
+            return
+        sc, pw = self._scan_lock_cfg()
+        if scan_resident.running() and self._scan_active(sc, pw):
+            what = [w for w, on in (("PDF 암호", sc.get("on")),
+                                    (f"PDF {scan_resident.cfg_pdf_kb(sc):,}KB 이하", scan_resident.cfg_pdf_kb(sc)),
+                                    (f"이미지 {self._cfg_shrink_kb(sc):,}KB 이하", sc.get("shrink_on"))) if on]
+            lab.config(text=f"● 설치됨 · 지켜보는 중({', '.join(what)})", foreground="#1a7f37")
+        elif scan_resident.running():
+            lab.config(text="● 설치됨 · 켤 항목을 고르고 저장해 주세요", foreground="#b45309")
+        else:
+            lab.config(text="꺼짐", foreground=SUB)
+
+    def _save_scan_lock(self):
+        from app_config import encrypt
+        win = self._scan_win()
+        on, folder, pw = self.scan_on.get(), self.scan_folder.get().strip(), self.scan_pw.get().strip()
+        shrink_on, kb = self.scan_shrink_on.get(), self._shrink_kb()
+        pdf_on = self.scan_pdf_on.get()
+        try:
+            pdf_kb = max(0, int(float(self.scan_pdf_kb.get().strip().replace(",", ""))))
+        except ValueError:
+            pdf_kb = 0
+        if pdf_on and not pdf_kb:
+            messagebox.showwarning(self.SCAN_TITLE, "PDF 최대 용량(KB)을 숫자로 넣어 주세요. 예: 1000", parent=win)
+            return
+        if (on or shrink_on or pdf_on) and not (folder and os.path.isdir(folder)):
+            messagebox.showwarning(self.SCAN_TITLE, "있는 스캔 폴더를 골라 주세요.", parent=win)
+            return
+        if on and not pw:
+            messagebox.showwarning(self.SCAN_TITLE, "비밀번호를 넣어 주세요.", parent=win)
+            return
+        if shrink_on and not kb:
+            messagebox.showwarning(self.SCAN_TITLE, "최대 용량(KB)을 숫자로 넣어 주세요. 예: 500 또는 1000", parent=win)
+            return
+        old, old_pw = self._scan_lock_cfg()
+        new = {"on": on, "folder": folder, "pw": encrypt(pw) if pw else "", "shrink_on": shrink_on,
+               "shrink_kb": kb or self._cfg_shrink_kb(old) or 1000, "since": old.get("since", 0),
+               "pdf_shrink_on": pdf_on, "pdf_shrink_kb": pdf_kb or old.get("pdf_shrink_kb") or 1000}
+        if self._scan_active(new, pw) and (not self._scan_active(old, old_pw)
+                                           or os.path.normcase(old.get("folder", "")) != os.path.normcase(folder)
+                                           or (on and not old.get("on")) or (shrink_on and not old.get("shrink_on"))
+                                           or (pdf_on and not old.get("pdf_shrink_on"))):
+            new["since"] = time.time()        # 새로 켠 것은 지금부터 들어오는 파일만(예전 파일은 그대로)
+        self.cfg["scan_lock"] = new
+        try:
+            settings_store.set_value("scan_lock", new)
+        except Exception as ex:
+            self.log(f"⚠️ 설정 저장 실패: {ex}")
+        self._start_scan_lock()
+        self._show_scan_state()
+        self._scan_win().after(3000, self._show_scan_state)
+        if self._scan_active(new, pw):
+            what = [w for w, o in (("PDF에 비밀번호", on), (f"{pdf_kb:,}KB보다 큰 PDF는 용량 줄이기", pdf_on),
+                                   (f"{kb:,}KB보다 큰 이미지는 용량 줄이기", shrink_on)) if o]
+            messagebox.showinfo(self.SCAN_TITLE, f"이제부터 '{folder}'에 들어오는 파일:\n· " + "\n· ".join(what), parent=win)
+        else:
+            self.log("스캔파일 관리(자동 처리)를 껐습니다.")
+            messagebox.showinfo(self.SCAN_TITLE, "스캔 폴더 자동 처리를 껐습니다.", parent=win)
+
     def _on_close(self):
         if self.root.state() == "normal":       # 다음에 같은 크기·위치의 창으로 연다
             self.cfg["window"] = self.root.geometry()
         self._save_settings()
+        if getattr(self, "scan_watcher", None):
+            self.scan_watcher.stop()
         pii_guard.purge()                      # 홈넷에 올리려고 잠깐 만든 명단 등(윈도 임시 폴더)
         self.root.destroy()
 
@@ -4224,6 +5577,14 @@ def selftest() -> int:
 def main():
     if "--selftest" in sys.argv:
         sys.exit(selftest())
+    if "--scan" in sys.argv:                 # 스캔파일 관리 상주 모드(오른쪽 아래 아이콘만, 본 창 없음)
+        try:
+            import pyi_splash
+            pyi_splash.close()
+        except Exception:
+            pass
+        scan_resident.run()
+        return
     import single_instance               # KODAS는 하나만: 이미 열려 있으면 그 창을 앞으로 올리고 끝낸다
     if not single_instance.acquire(wait=15 if "--restart" in sys.argv else 0):
         single_instance.show_existing()
