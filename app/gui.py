@@ -5487,12 +5487,13 @@ class App:
             return
         if not messagebox.askokcancel(
                 title,
-                "[데이터 저장하기]를 먼저 한 뒤 초기화를 진행하여 주시기 바랍니다.\n\n"
+                "초기화하기 전에 지금 데이터를 KODAS.exe 옆 'KODAS 자동백업' 폴더에 zip으로 자동 백업합니다.\n"
+                "(되살리기: 환경 설정 → 데이터 가져오기에서 그 zip 고르기)\n\n"
                 "초기화하면 아래 내용이 모두 지워지고, KODAS가 처음 설치한 상태로 다시 시작합니다.\n"
                 "  · 단지기본정보(관리소·단지·평형·계좌·업체·결재정보)와 홈넷 계정\n"
                 "  · 환경 설정(디자인)·고친 서식·PDF로 넣은 서식\n"
                 "  · 자격검증 기록·나의 공문·업무 일정표·품질평가 대장·작성 이력·백업\n\n"
-                "지운 데이터는 되돌릴 수 없습니다. [확인]을 누르면 홈넷 비밀번호를 확인합니다.",
+                "[확인]을 누르면 홈넷 비밀번호를 확인합니다.",
                 icon="warning", parent=self.root):
             return
         saved = self.homnet_pw.get()
@@ -5511,6 +5512,13 @@ class App:
         if not messagebox.askyesno(title, "마지막 확인입니다.\nKODAS의 모든 데이터를 지우고 처음 상태로 다시 시작할까요?",
                                    icon="warning", default="no", parent=self.root):
             return
+        try:                                   # 지우기 전에 자동 백업(초기화해도 남는 'KODAS 자동백업' 폴더)
+            backup = data_backup.reset_backup()
+            self.log(f"데이터 초기화 전 자동 백업: {backup}")
+        except Exception as ex:
+            if not messagebox.askyesno(title, f"자동 백업을 만들지 못했습니다:\n{ex}\n\n백업 없이 초기화할까요?",
+                                       icon="warning", default="no", parent=self.root):
+                return
         folder = paths.user_dir()
         try:                                   # 열린 홈넷 브라우저가 기록 폴더 파일을 잡고 있으면 먼저 닫는다
             if self.driver is not None:

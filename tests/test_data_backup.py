@@ -98,3 +98,19 @@ def test_auto_backup_monthly_and_keeps_recent(tmp_path, monkeypatch):
         os.utime(p, (t.timestamp(), t.timestamp()))
     assert len(data_backup.auto_list(str(out))) == data_backup.AUTO_KEEP
     assert data_backup.check_zip(data_backup.auto_list(str(out))[-1])["names"] == ["settings.json"]
+
+
+def test_reset_backup_before_wipe(tmp_path, monkeypatch):
+    """[데이터 초기화] 전 자동 백업: 지운 뒤에도 'KODAS 자동백업' zip이 남고 가져오기 목록에 보인다."""
+    import data_backup
+    import paths
+    data, out = tmp_path / "data", tmp_path / "auto"
+    data.mkdir(); out.mkdir()
+    monkeypatch.setattr(paths, "user_dir", lambda: str(data))
+    monkeypatch.setattr(paths, "data_dir", lambda: str(data))
+    (data / "settings.json").write_text("{}", encoding="utf-8")
+    p = data_backup.reset_backup(str(out))
+    data_backup.wipe(str(data))
+    assert not (data / "settings.json").exists()
+    assert data_backup.auto_list(str(out)) == [p]
+    assert "초기화전" in p and data_backup.check_zip(p)["names"] == ["settings.json"]

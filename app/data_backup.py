@@ -185,6 +185,16 @@ def auto_list(folder: str) -> list[str]:
     return [os.path.join(folder, n) for n in sorted(names)]
 
 
+def reset_backup(folder: str | None = None, now: dt.datetime | None = None) -> str:
+    """[데이터 초기화] 직전 자동 백업: KODAS 데이터를 'KODAS 자동백업'(초기화해도 남는 곳)에 zip으로 남긴다.
+    이름이 AUTO_PREFIX로 시작해 [데이터 가져오기]·자동 백업 목록에 같이 보인다(사용자 2026-12-08)."""
+    now = now or dt.datetime.now()
+    folder = folder or auto_dir()
+    dst = os.path.join(folder, f"{AUTO_PREFIX}초기화전_{now:%Y%m%d_%H%M%S}.zip")
+    export_zip(dst)
+    return dst
+
+
 def auto_backup(folder: str | None = None, now: dt.datetime | None = None,
                 days: int = AUTO_DAYS, keep: int = AUTO_KEEP) -> str | None:
     """마지막 자동 백업이 days일 지났으면(또는 없으면) 새로 만든다. 만든 파일 경로, 안 만들었으면 None.
