@@ -4,12 +4,11 @@
 세대마다 초과 여부를 적은 뒤 열기 암호(981101)를 걸어 저장한다. 세는 수는 14번 공문 표에 들어간다.
 (사용자 요청 2026-12-07)
 
-비고 규칙
-  - 소득: 소득금액 ÷ 기준금액 × 100 이 100을 넘으면 '소득 104% 초과'(공문 표는 적격),
-          150%를 넘으면 '소득 160% 초과 유예'(공문 표는 유예)
-  - 총자산: 총자산가액 > 기준가액 → '총자산 초과 최초1회 적용유예'
-  - 자동차: 자동차가액 > 기준가액 → 최초계약일이 2024. 1. 5. 이후면 '자동차가액 초과 퇴거대상',
-            그 전이면 '자동차가액 초과 최초 1회 적용 유예'
+부적격 세대(사용자 지정 2026-12-08): 유주택 · 소득 150% 초과 · 총자산 초과 · 자동차 초과(최초계약 2024. 1. 5. 이후)
+  화면 [부적격자 계약만료 통보] 목록에서 고른 세대(2회차 초과) = 퇴거안내(해지 안내문 2안~, 공문 표 퇴거),
+  고르지 않은 세대 = 최초 1회 퇴거유예(공문 표 유예). 유주택은 언제나 퇴거안내.
+비고 예: '소득 또는 총자산 2회 초과 퇴거안내' · '총자산 최초1회 초과 퇴거유예' · '주택소유 퇴거안내'
+  - 소득 100~150% 초과는 적격('소득 104% 초과'), 자동차 법개정 이전 계약자는 '자동차가액 초과 퇴거유예(법개정 이전 계약자)'
 
 개인정보(이름·동호)는 엑셀 안에만 있고 KODAS에는 세는 수만 남는다(파일은 pii_guard 임시 폴더).
 """
@@ -25,9 +24,9 @@ INC_DEFER_PCT = 150                   # 소득이 기준의 150%를 넘으면 �
 CAR_CUTOFF = dt.date(2024, 1, 5)      # 이날(포함) 이후 최초계약자는 자동차가액 초과 → 퇴거대상
 NOTE_HEAD = "비고"
 
-TOTAL_NOTE = "총자산 초과 최초1회 적용유예"
-CAR_EVICT_NOTE = "자동차가액 초과 퇴거대상"
-CAR_DEFER_NOTE = "자동차가액 초과 최초 1회 적용 유예"
+EVICT, DEFER = "퇴거안내", "최초1회 초과 퇴거유예"
+INC_TOT_EVICT = "소득 또는 총자산 2회 초과 퇴거안내"      # 고른 세대(2회차)의 소득·총자산 비고(사용자 2026-12-08)
+CAR_OLD_NOTE = "자동차가액 초과 퇴거유예(법개정 이전 계약자)"
 
 
 def is_result_attach(name: str) -> bool:
@@ -140,10 +139,11 @@ def find_columns(rows: list[list]) -> Columns:
 class Household:
     start: int                       # 첫 줄(0부터)
     end: int                         # 마지막 줄(포함)
-    notes: list[str] = field(default_factory=list)
     flags: dict = field(default_factory=dict)        # 'house','inc','tot','car' → 소명대상
     over: dict = field(default_factory=dict)         # 'inc','tot','car' → 초과
-    car_evict: bool = False
+    car_evict: bool = False          # 자동차 초과이고 최초계약이 법개정(2024. 1. 5.) 이후
+    evict: bool = False              # 화면에서 고름(2회차 초과 → 퇴거안내). 유주택은 언제나 퇴거안내
+    first_date: object = None        # 최초계약일(date)
     inc_defer: bool = False          # 소득 150% 초과
     house_own: bool = False
     requested: bool = False          # 소명접수번호가 적혀 있음 → 소명요청 1건
@@ -156,7 +156,7 @@ class Household:
 
     @property
     def evict_reasons(self) -> list[str]:
-        """해지 통보(2안) 대상 이유: 주택소유 Y · 소득 150% 초과 · 총자산 초과 · 자동차 초과(사용자 지정 2026-12-07)."""
+        """부적격 이유: 주택소유 Y · 소득 150% 초과 · 총자산 초과 · 자동차 초과(법개정 이후 계약)."""
         out = []
         if self.house_own:
             out.append("주택소유")
@@ -164,8 +164,40 @@ class Household:
             out.append("소득기준 150% 초과")
         if self.over.get("tot"):
             out.append("총자산 초과")
-        if self.over.get("car"):
+        if self.over.get("car") and self.car_evict:
             out.append("자동차가액 초과")
+        return out
+
+    @property
+    def unfit(self) -> bool:
+        return bool(self.evict_reasons)
+
+    @property
+    def evicted(self) -> bool:
+        """퇴거안내를 보내는 세대: 유주택이거나, 부적격이고 화면에서 고름."""
+        return self.house_own or (self.unfit and self.evict)
+
+    @property
+    def notes(self) -> list[str]:
+        """엑셀 비고 줄들."""
+        out = []
+        if self.house_own:
+            out.append("주택소유 " + EVICT)
+        if self.over.get("inc") and not (self.inc_defer and self.evicted):
+            a, b = self.amounts["inc"]
+            p = pct_text(a, b)
+            out.append(f"소득 {p} {DEFER}" if self.inc_defer else f"소득 {p} 초과")
+        if self.over.get("tot") and not self.evicted:
+            out.append("총자산 " + DEFER)
+        if self.evicted and (self.inc_defer or self.over.get("tot")):   # 소득 150% 초과·총자산 초과 2회차: 한 줄로
+            out.append(INC_TOT_EVICT)
+        if self.over.get("car"):
+            if self.first_date is None:
+                out.append("자동차가액 초과(최초계약일 확인 필요)")
+            elif not self.car_evict:
+                out.append(CAR_OLD_NOTE)
+            else:
+                out.append("자동차가액 초과 " + EVICT if self.evicted else "자동차가액 " + DEFER)
         return out
 
     @property
@@ -246,16 +278,10 @@ def judge(rows, r: int, end: int, col: Columns) -> Household:
               "car": car_b > 0 and car_a > car_b}
     if h.over["inc"]:
         h.inc_defer = inc_a / inc_b * 100 > INC_DEFER_PCT
-        h.notes.append(f"소득 {pct_text(inc_a, inc_b)} 초과" + (" 유예" if h.inc_defer else ""))
-    if h.over["tot"]:
-        h.notes.append(TOTAL_NOTE)
+    h.first_date = _date(g(col.first))
     if h.over["car"]:
-        first = _date(g(col.first))
-        h.car_evict = first is not None and first >= CAR_CUTOFF
-        if first is None:
-            h.notes.append("자동차가액 초과(최초계약일 확인 필요)")
-        else:
-            h.notes.append(CAR_EVICT_NOTE if h.car_evict else CAR_DEFER_NOTE)
+        h.car_evict = h.first_date is not None and h.first_date >= CAR_CUTOFF
+    h.evict = h.car_evict                 # 처음 값: 법개정 이후 자동차 초과는 퇴거안내(화면에서 뺄 수 있음)
     return h
 
 
@@ -281,7 +307,7 @@ def counts(hs: list[Household]) -> dict[str, int]:
                 c[n + "소명"] += 1
             if not h.over.get(k) or (k == "inc" and not h.inc_defer):
                 c[n + "적격"] += 1
-            elif k == "car" and h.car_evict:
+            elif h.evicted and (k != "car" or h.car_evict):     # 고른 부적격 세대(2회차) · 유주택 → 퇴거
                 c[n + "퇴거"] += 1
             else:
                 c[n + "유예"] += 1
@@ -290,8 +316,8 @@ def counts(hs: list[Household]) -> dict[str, int]:
 
 def summary(c: dict) -> str:
     return (f"세대 {c['소명총계']} · 소명대상 소득 {c['소득소명']} · 총자산 {c['총자산소명']} · 자동차 {c['자동차소명']}\n"
-            f"유예: 소득(150% 초과) {c['소득유예']} · 총자산 {c['총자산유예']} · "
-            f"자동차 유예 {c['자동차유예']} / 퇴거 {c['자동차퇴거']}")
+            f"유예: 소득(150% 초과) {c['소득유예']} · 총자산 {c['총자산유예']} · 자동차 {c['자동차유예']}\n"
+            f"퇴거: 소득 {c['소득퇴거']} · 총자산 {c['총자산퇴거']} · 자동차 {c['자동차퇴거']}")
 
 
 # ---------------- 엑셀(COM) ----------------
@@ -317,7 +343,17 @@ def expiry_and_month(hs: list[Household]):
 
 
 def evict_targets(hs: list[Household]) -> list[Household]:
-    return [h for h in hs if h.evict_reasons]
+    """해지 안내문(2안~)을 보낼 세대: 유주택 + 화면에서 고른 부적격 세대."""
+    return [h for h in hs if h.evicted]
+
+
+def unfit_list(hs: list[Household]) -> list[Household]:
+    """[부적격자 계약만료 통보] 고르는 목록: 부적격 세대(유주택은 고를 필요 없이 언제나 퇴거안내라 뺀다)."""
+    return [h for h in hs if h.unfit and not h.house_own]
+
+
+def key(h: Household) -> str:
+    return f"{h.no}|{h.dong}|{h.ho}"
 
 
 def evict_reason_text(hs: list[Household]) -> str:
@@ -327,12 +363,16 @@ def evict_reason_text(hs: list[Household]) -> str:
     return "입주자격 부적격(" + ", ".join(r for r in order if r in seen) + ")" if seen else ""
 
 
-def edit_book(book) -> tuple[dict, list]:
-    """열린 통합문서(첫 시트)에 비고 칸을 붙이고 세대마다 초과 여부를 적는다. 돌려주는 값: (counts(), 세대들)."""
+def edit_book(book, evict: set | None = None) -> tuple[dict, list]:
+    """열린 통합문서(첫 시트)에 비고 칸을 붙이고 세대마다 초과 여부를 적는다. 돌려주는 값: (counts(), 세대들).
+    evict: 화면에서 고른 세대(key) — 주면 그 세대만 퇴거안내, 안 주면 처음 값."""
     ws = book.Worksheets(1)
     rows = _sheet_values(ws)
     col = find_columns(rows)
     hs = households(rows, col)
+    if evict is not None:
+        for h in hs:
+            h.evict = key(h) in evict
     if not hs:
         raise ValueError("소명결과 엑셀에 세대 줄이 없습니다.")
     nc = (col.note if col.note >= 0 else col.width) + 1           # 엑셀 칸 번호(1부터)
@@ -373,14 +413,14 @@ def _like(rng, model):
             pass
 
 
-def make(source: str, folder: str, name: str = ATTACH_NAME) -> tuple[str, dict, list]:
+def make(source: str, folder: str, name: str = ATTACH_NAME, evict: set | None = None) -> tuple[str, dict, list]:
     """소명결과 엑셀 → 비고를 적고 암호를 건 '붙임 자격검색 소명 결과.xlsx'. 돌려주는 값: (경로, counts, 세대들)."""
     import renewal_targets
     got: dict = {}
     hs: list = []
 
     def edit(book):
-        c, found = edit_book(book)
+        c, found = edit_book(book, evict)
         got.update(c)
         hs.extend(found)
     out = renewal_targets.make_attachment(source, None, folder, name=name, edit=edit)

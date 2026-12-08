@@ -19,7 +19,7 @@ def _photo(tmp_path, color):
 def test_palette_follows_photo_color(tmp_path):
     import colorsys
     pal = ui_kit.palette_from_photo(_photo(tmp_path, (30, 160, 70)))      # 초록 사진
-    assert set(pal) == set(ui_kit.DESIGNS[ui_kit.DEFAULT_DESIGN])
+    assert set(pal) == set(ui_kit.DESIGN_KEYS)
     r, g, b = ui_kit.rgb(pal["primary"])[:3]
     h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
     assert 0.25 < h < 0.45 and s >= 0.5 and v <= 0.7                       # 초록, 흰 글자가 읽히는 밝기

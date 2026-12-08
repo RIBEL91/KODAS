@@ -108,7 +108,89 @@ REGULAR = Sheet("주택정기", "주민등록 검증결과(주택정기)", (
     Field(CALL, "check"), Field(CALL_DUE, "date"), Field(MEMO, "memo")),
     status_values=("검색요청", "소명안내", "소명완료", "확정"),
     status_default="검색요청")
-SHEETS = (RENEW, NAME_CHANGE, PRELIM, REGULAR)      # KODAS에 저장하는 탭
+SHEETS = (RENEW, NAME_CHANGE, PRELIM, REGULAR)      # KODAS에 저장하는 탭(국민임대 모양)
+
+# ---------------- 영구임대 · 국민임대(2026-12-08 사용자 요청) ----------------
+# 기록은 임대유형마다 따로 둔다. 영구임대 갱신계약은 조사완료일이 수급자 · 비수급자 둘이다.
+PERM, NAT = "영구임대", "국민임대"
+KINDS = (PERM, NAT)
+KIND = PERM                     # 지금 고른 임대유형(창·공문이 따로 주지 않을 때)
+SURVEY_PAIR = ("수급자 조사완료일", "비수급자 조사완료일")     # 영구임대 공문(08·14)의 두 입력칸
+GRADE = "구분"                  # 영구임대 갱신계약: 한 달에 두 줄 — 윗줄 수급자 · 밑줄 비수급자
+GRADES = ("수급자", "비수급자")
+EXTRA = "추가세대"              # [추가세대 행 추가]: 월 칸이 'YY-M월 추가세대'인 두 줄(수급자·비수급자)을 그 달 밑에
+
+
+def base_month(label) -> str:
+    """'26-12월 추가세대' → '26-12월'."""
+    s = str(label or "").strip()
+    return s[: -len(EXTRA)].strip() if s.endswith(EXTRA) else s
+
+
+def extra_label(label) -> str:
+    return f"{base_month(label)} {EXTRA}"
+SHARED = ("입주자격검색", "요청일", "차수")   # 두 줄이 같이 쓰는 칸(밑줄에는 안 보이고 윗줄을 고치면 같이 바뀜)
+RENEW_PERM = Sheet(RENEW.key, RENEW.name, (RENEW_FIELDS[0], Field(GRADE, "fixed")) + RENEW_FIELDS[1:],
+                   status_values=RENEW_STATUS, status_default="주민등록 검증")
+
+
+def pair_rows(rows: list[dict]) -> list[dict]:
+    """영구임대 갱신계약: 달마다 윗줄 수급자 · 밑줄 비수급자 두 줄이 되게 맞춘다(구분이 없거나 짝이 없으면 채운다)."""
+    out = []
+    for r in rows:
+        for k in SURVEY_PAIR:                          # 예전(한 줄에 두 칸) 빈 칸은 버린다
+            if r.get(k) in ("", None):
+                r.pop(k, None)
+        if r.get(GRADE) == EXTRA:                      # 예전(한 줄짜리) 추가세대 → 'YY-M월 추가세대' 두 줄
+            r["입주자격검색"] = extra_label(r.get("입주자격검색"))
+            r[GRADE] = GRADES[0]
+        if r.get(GRADE) not in GRADES:
+            r[GRADE] = GRADES[0]
+        out.append(r)
+    i = 0
+    while i < len(out):
+        r = out[i]
+        nxt = out[i + 1] if i + 1 < len(out) else None
+        same = nxt is not None and str(nxt.get("입주자격검색", "")) == str(r.get("입주자격검색", ""))
+        if r[GRADE] == GRADES[0]:
+            if not (same and nxt[GRADE] == GRADES[1]):
+                out.insert(i + 1, {k: ("" if k not in ("입주자격검색", "요청일", "범정부 송신", "차수") else v)
+                                   for k, v in r.items() if k != "_row"} | {GRADE: GRADES[1]})
+            for k in SHARED[1:]:                        # 요청일·차수는 하나(윗줄 값, 윗줄이 비었으면 밑줄 값)
+                if r.get(k) in ("", None) and out[i + 1].get(k) not in ("", None):
+                    r[k] = out[i + 1][k]
+                out[i + 1][k] = r.get(k, "")
+            i += 2
+        else:                                          # 짝 없는 비수급자 줄: 위에 수급자 줄을 넣는다
+            out.insert(i, {k: ("" if k not in ("입주자격검색", "요청일", "범정부 송신", "차수") else v)
+                           for k, v in r.items() if k != "_row"} | {GRADE: GRADES[0]})
+            i += 2
+    return out
+
+
+def norm_kind(v, default: str = "") -> str:
+    """영구임대·국민임대 중 하나(예전 표기 영구·국민도). 아니면 default."""
+    v = str(v or "").strip()
+    return PERM if v.startswith("영구") else NAT if v.startswith("국민") else default
+
+
+def kind_of_cfg(cfg: dict) -> str:
+    """환경 설정의 임대유형(rent_kind) → 없으면 단지기본정보 공급유형 → 그래도 없으면 영구임대."""
+    cx = (cfg or {}).get("complex_info") or {}
+    return (norm_kind((cfg or {}).get("rent_kind")) or norm_kind((cfg or {}).get("임대유형"))
+            or norm_kind(cx.get("공급유형")) or PERM)
+
+
+def kind_of_title(text: str) -> str:
+    """서식 이름·제목에 '(영구임대)'·'(국민임대)'·'(국민)'이 있으면 그 유형, 없으면 ''."""
+    t = str(text or "")
+    return PERM if "영구임대" in t else NAT if ("국민임대" in t or "(국민)" in t) else ""
+
+
+def sheets(kind: str = "") -> tuple:
+    return (RENEW_PERM if (kind or KIND) == PERM else RENEW, NAME_CHANGE, PRELIM, REGULAR)
+
+
 EXCEL_SHEETS = (RENEW, OTHER, REGULAR)              # 예전 관계철 엑셀의 시트(처음 가져오기)
 COUNT_KEYS = ("세대주", "배우자", "세대원")
 MONTH_RE = re.compile(r"(\d{2})-(\d{1,2})월")
@@ -129,7 +211,7 @@ DONE_VALUES = ("계약완료", "승계계약완료", "자격검증 완료")
 
 def is_month(label) -> bool:
     """'26-1월'처럼 달을 적은 줄인지(갱신계약·주택정기의 달마다 기록)."""
-    return bool(MONTH_RE.fullmatch(str(label or "").strip()))
+    return bool(MONTH_RE.fullmatch(base_month(label)))      # '26-12월 추가세대'도 달 줄
 
 
 def status_key(sheet: "Sheet") -> str:
@@ -157,6 +239,12 @@ class View:
 
 VIEWS = (View("갱신계약", RENEW, True), View("주택정기", REGULAR, True),
          View("명의변경", NAME_CHANGE, False), View("예비자정기", PRELIM, False))
+
+
+def views(kind: str = "") -> tuple:
+    """화면 탭(영구임대면 갱신계약 탭의 조사완료일이 수급자·비수급자 둘)."""
+    renew = sheets(kind)[0]
+    return (View("갱신계약", renew, True),) + VIEWS[1:]
 
 
 def month_choices(today: dt.date | None = None, current: str = "") -> list[str]:
@@ -608,13 +696,29 @@ def remap_rows(rows: list[dict], moved_from: int, moved_to: int) -> None:
 
 # ---------------- KODAS 안에 따로 두는 기록(관계철 엑셀과 연결하지 않음) ----------------
 # 기록은 사용자 폴더의 자격검증기록.json에 둔다. 처음 한 번만 관계철 엑셀이 있으면 그 내용을 가져와 시작한다.
-STORE_NAME = "자격검증기록.json"
+STORE_NAME = "자격검증기록.json"          # 예전(나누기 전) 파일 — 처음 열 때 지금 임대유형 파일로 옮긴다
 _DATE_TAG = "날짜:"
 
 
-def store_path() -> str:
+def store_path(kind: str = "") -> str:
     import paths
-    return os.path.join(paths.data_dir(), STORE_NAME)
+    _migrate_legacy()
+    return os.path.join(paths.data_dir(), f"자격검증기록({kind or KIND}).json")
+
+
+def _migrate_legacy() -> None:
+    """나누기 전 자격검증기록.json → 그때 고른 임대유형(KIND)의 파일로 옮긴다(한 번)."""
+    import paths
+    old = os.path.join(paths.data_dir(), STORE_NAME)
+    if not os.path.exists(old):
+        return
+    new = os.path.join(paths.data_dir(), f"자격검증기록({KIND}).json")
+    if os.path.exists(new):
+        return
+    try:
+        os.replace(old, new)
+    except OSError:
+        pass
 
 
 def _enc(v):
@@ -637,10 +741,11 @@ def _renumber(rows: list[dict]) -> list[dict]:
     return rows
 
 
-def store_load() -> dict:
+def store_load(kind: str = "") -> dict:
     """{시트 key: [기록 …]} (파일이 없으면 빈 기록)."""
+    kind = kind or KIND
     try:
-        with open(store_path(), encoding="utf-8") as f:
+        with open(store_path(kind), encoding="utf-8") as f:
             raw = json.load(f)
     except (OSError, ValueError):
         raw = {}
@@ -648,7 +753,7 @@ def store_load() -> dict:
         mixed = [r for r in raw.pop(OTHER.key) or [] if isinstance(r, dict)]
         distribute(raw, mixed)
     out = {}
-    for s in SHEETS:
+    for s in sheets(kind):
         rows = [{k: _dec(v) for k, v in r.items()} for r in raw.get(s.key, []) if isinstance(r, dict)]
         key = status_key(s)
         for r in rows:            # 예전 이름으로 저장된 칸
@@ -656,12 +761,14 @@ def store_load() -> dict:
                 r[MEMO] = r.pop(OLD_MEMO)
             if key in r:
                 r[key] = norm_status(r[key])
+        if s is RENEW_PERM:
+            rows = pair_rows(rows)
         out[s.key] = _renumber(rows)
     return out
 
 
-def store_save(data: dict) -> None:
-    path = store_path()
+def store_save(data: dict, kind: str = "") -> None:
+    path = store_path(kind)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({k: [{kk: _enc(vv) for kk, vv in r.items() if kk != "_row"} for r in rows]
@@ -670,13 +777,14 @@ def store_save(data: dict) -> None:
 
 
 def store_exists() -> bool:
-    return os.path.exists(store_path())
+    """어느 임대유형이든 기록 파일이 있는지(없으면 처음 한 번 관계철 엑셀을 가져온다)."""
+    return any(os.path.exists(store_path(k)) for k in KINDS)     # store_path가 예전 파일을 먼저 옮긴다
 
 
-def store_import_excel(path: str) -> int:
+def store_import_excel(path: str, kind: str = "") -> int:
     """처음 한 번: 관계철 엑셀의 기록을 가져와 따로 저장한다(엑셀은 읽기만). 가져온 줄 수."""
     book = read_all(path)
-    data = {s.key: [] for s in SHEETS}
+    data = {s.key: [] for s in sheets(kind)}
     clean = {s.key: [{k: v for k, v in r.items() if k != "_row"} for r in book.rows.get(s.key, [])]
              for s in EXCEL_SHEETS}
     data[RENEW.key] = [r for r in clean[RENEW.key] if is_month(r.get("입주자격검색"))]
@@ -685,7 +793,7 @@ def store_import_excel(path: str) -> int:
     distribute(data, clean[OTHER.key] + [r for r in clean[RENEW.key] if not is_month(r.get("입주자격검색"))])
     for k in data:
         _renumber(data[k])
-    store_save(data)
+    store_save(data, kind)
     return sum(len(v) for v in data.values())
 
 
@@ -708,6 +816,21 @@ def due_of(rec: dict) -> tuple | None:
         if isinstance(sent, dt.date) else None
 
 
+def month_due_all(today: dt.date | None = None) -> list[dict]:
+    """영구임대·국민임대 기록을 모두 본다(둘 다 있으면 제목 앞에 [영구]·[국민])."""
+    have = [k for k in KINDS if os.path.exists(store_path(k))]
+    out = []
+    for k in have:
+        for x in month_due(store_load(k), today):
+            if len(have) > 1:
+                x["title"] = f"[{k[:2]}] " + x["title"]
+                x["task"]["id"] = f"{k}|" + x["task"]["id"]
+            x["verify"]["kind"] = k
+            out.append(x)
+    out.sort(key=lambda x: x["date"])
+    return out
+
+
 def month_due(data: dict, today: dt.date | None = None) -> list[dict]:
     """[홈 → 이달의 업무]: 지난 것, 이번 달 것, 달이 넘어가도 7일 안인 것. 기한 빠른 순."""
     import calendar
@@ -722,23 +845,25 @@ def month_due(data: dict, today: dt.date | None = None) -> list[dict]:
         col, what, label, d = due
         name = str(r.get("입주자격검색") or "").strip()
         m = MONTH_RE.fullmatch(name)
-        out.append({"title": f"{int(m.group(2))}월 갱신 {what}" if m else f"{name} {what}".strip(), "date": d,
+        grade = f"({r[GRADE]}) " if r.get(GRADE) else ""          # 영구임대: 수급자·비수급자 줄
+        out.append({"title": f"{int(m.group(2))}월 갱신 {grade}{what}" if m else f"{name} {grade}{what}".strip(), "date": d,
                     "label": label, "urgency": ws.urgency(d, today), "board": BOARD,
-                    "task": {"id": f"{name}|{show(r.get(ASKED))}|{col}"},
-                    "verify": {"입주자격검색": r.get("입주자격검색"), ASKED: r.get(ASKED), "col": col}})
+                    "task": {"id": f"{name}|{show(r.get(ASKED))}|{col}" + (f"|{r[GRADE]}" if r.get(GRADE) else "")},
+                    "verify": {"입주자격검색": r.get("입주자격검색"), ASKED: r.get(ASKED), "col": col,
+                               GRADE: r.get(GRADE, "")}})
     out.sort(key=lambda x: x["date"])
     return out
 
 
-def store_book() -> Book:
+def store_book(kind: str = "") -> Book:
     """화면·공문 작성에 쓰는 기록(따로 저장한 것)."""
-    return Book(store_load(), False, (), ())
+    return Book(store_load(kind), False, (), ())
 
 
-def store_write(sheet: Sheet, values: dict, row: int, status_changed: bool = False) -> Written:
+def store_write(sheet: Sheet, values: dict, row: int, status_changed: bool = False, kind: str = "") -> Written:
     """한 줄을 저장한다(row가 없는 번호면 맨 아래 새 줄). 끝난 줄(계약완료·확정 등)로 바뀌면
     맨 위 끝난 줄들 바로 아래로 옮긴다(화면에서는 접힌 묶음 안에 숨는다)."""
-    data = store_load()
+    data = store_load(kind)
     rows = data[sheet.key]
     values = {k: v for k, v in values.items() if k != "_row"}
     values["총계"] = total_of(values) if any(values.get(k) not in ("", None) for k in COUNT_KEYS) \
@@ -757,14 +882,28 @@ def store_write(sheet: Sheet, values: dict, row: int, status_changed: bool = Fal
         if dst < src:
             rows.insert(dst, rows.pop(src))
     _renumber(rows)
-    store_save(data)
+    store_save(data, kind)
     return Written(dst + 1, src + 1, dst + 1)
 
 
-def store_delete(sheet: Sheet, row: int) -> None:
-    data = store_load()
-    data[sheet.key] = _renumber([r for r in data[sheet.key] if r["_row"] != row])
-    store_save(data)
+def store_insert(sheet: Sheet, values, after: int, kind: str = "") -> int:
+    """after 줄 바로 아래에 새 줄(들)을 넣는다(영구임대 추가세대). 첫 새 줄 번호."""
+    data = store_load(kind)
+    rows = data[sheet.key]
+    i = next((n for n, r in enumerate(rows) if r["_row"] == after), len(rows) - 1) + 1
+    for j, v in enumerate(values if isinstance(values, list) else [values]):
+        rows.insert(i + j, {k: x for k, x in v.items() if k != "_row"})
+    _renumber(rows)
+    store_save(data, kind)
+    return i + 1
+
+
+def store_delete(sheet: Sheet, row, kind: str = "") -> None:
+    """줄(또는 줄 번호 목록)을 한 번에 지운다 — 영구임대 두 줄은 같이 지워야 짝이 다시 생기지 않는다."""
+    gone = set(row) if isinstance(row, (list, tuple, set)) else {row}
+    data = store_load(kind)
+    data[sheet.key] = _renumber([r for r in data[sheet.key] if r["_row"] not in gone])
+    store_save(data, kind)
 
 
 # ---------------- 엑셀로 받기 · 엑셀 올려 적용 ----------------
@@ -772,20 +911,20 @@ def store_delete(sheet: Sheet, row: int) -> None:
 DATE_FMT = "yyyy. m. d."
 
 
-def store_export_xlsx(path: str) -> int:
+def store_export_xlsx(path: str, kind: str = "") -> int:
     """지금 기록(세 시트)을 엑셀 파일로 쓴다. 쓴 줄 수."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
-    data = store_load()
+    data = store_load(kind)
     wb = Workbook()
     wb.remove(wb.active)
     thin = Side(style="thin", color="A0A8B8")
     box = Border(left=thin, right=thin, top=thin, bottom=thin)
     head_fill = PatternFill("solid", fgColor="DCE6F5")
-    widths = {"text": 14, "date": 13, "num": 8, "total": 8, "status": 15, "check": 9, "memo": 50}
+    widths = {"pick": 10, "text": 14, "date": 13, "num": 8, "total": 8, "status": 15, "check": 9, "memo": 50}
     n = 0
-    for s in SHEETS:
+    for s in sheets(kind):
         ws = wb.create_sheet(s.name[:31])
         ws.cell(1, FIRST_COL, s.name).font = Font(bold=True, size=13)
         ws.cell(2, FIRST_COL, "※ 5줄부터 한 줄에 한 건. 칸 제목(3줄)과 시트 이름은 바꾸지 마세요 — "
@@ -866,7 +1005,7 @@ def _head_cols(ws, s: Sheet) -> dict:
     return cols
 
 
-def read_xlsx(path: str) -> dict:
+def read_xlsx(path: str, kind: str = "") -> dict:
     """[엑셀로 받기]와 같은 양식의 파일을 읽는다 → {시트 key: [기록 …]} (파일에 있는 시트만)."""
     from openpyxl import load_workbook
     try:
@@ -874,7 +1013,7 @@ def read_xlsx(path: str) -> dict:
     except Exception as ex:
         raise ExcelError(f"엑셀 파일을 열지 못했습니다: {ex}")
     out = {}
-    for s in SHEETS:
+    for s in sheets(kind):
         ws = _find_ws(wb, s)
         if ws is None:
             continue
@@ -917,24 +1056,24 @@ def read_xlsx(path: str) -> dict:
     return out
 
 
-def backup_store() -> str:
-    """지금 기록(자격검증기록.json)을 백업 폴더에 복사해 둔다(없으면 '')."""
+def backup_store(kind: str = "") -> str:
+    """지금 기록(자격검증기록(임대유형).json)을 백업 폴더에 복사해 둔다(없으면 '')."""
     import shutil
     import paths
-    src = store_path()
+    src = store_path(kind)
     if not os.path.exists(src):
         return ""
-    dst = os.path.join(paths.sub_dir("백업", "자격검증"), f"자격검증기록_{dt.datetime.now():%Y%m%d_%H%M%S}.json")
+    dst = os.path.join(paths.sub_dir("백업", "자격검증"), f"자격검증기록({kind or KIND})_{dt.datetime.now():%Y%m%d_%H%M%S}.json")
     shutil.copy2(src, dst)
     return dst
 
 
-def store_import_xlsx(path: str) -> dict:
+def store_import_xlsx(path: str, kind: str = "") -> dict:
     """올린 엑셀로 기록을 바꾼다(파일에 있는 시트만 통째로 바꾸고, 없는 시트는 그대로). 먼저 백업.
     돌려주는 것: {시트 key: 줄 수}."""
-    got = read_xlsx(path)
-    backup_store()
-    data = store_load()
+    got = read_xlsx(path, kind)
+    backup_store(kind)
+    data = store_load(kind)
     for key, rows in got.items():
         data[key] = _renumber(rows)
     if RENEW.key in got:     # 갱신 시트에 명의변경·예비자정기 줄이 섞여 왔으면 나눈다
@@ -947,5 +1086,5 @@ def store_import_xlsx(path: str) -> dict:
                 if rs:
                     data[k] = _renumber(data[k] + rs)
                     got.setdefault(k, rs)
-    store_save(data)
+    store_save(data, kind)
     return {k: len(data[k]) for k in got}

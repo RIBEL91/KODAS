@@ -1,6 +1,6 @@
 """스캔파일 관리 — KODAS.exe --scan 으로 켜지는 상주 모드(화면 오른쪽 아래 알림 영역 아이콘).
 
-- 부가기능 [스캔파일 관리하기]를 처음 누르면 설치(install): 시작프로그램에 'KODAS 스캔파일 관리' 바로가기(--scan)를 만들고
+- 유용한 기능 [스캔파일 관리하기]를 처음 누르면 설치(install): 시작프로그램에 'KODAS 스캔파일 관리' 바로가기(--scan)를 만들고
   바로 켠다. 이후 PC를 켤 때마다 자동으로 켜져 KODAS 본 창 없이 스캔 폴더를 지켜본다.
 - 설정은 KODAS 설정(settings.json의 scan_lock)을 그대로 쓴다. 설정 파일이 바뀌면 몇 초 안에 다시 읽는다.
 - 아이콘 오른쪽 클릭: 설정 열기(KODAS를 열고 스캔파일 관리하기 창) / 스캔 폴더 열기 / 기록 보기 / 제거 / 종료.
@@ -222,7 +222,7 @@ class Resident:
 
     def remove(self, *_a):
         if _msgbox("스캔파일 관리를 제거할까요?\n(PC를 켤 때 자동으로 실행되지 않습니다. 설정과 처리한 파일은 그대로)\n"
-                   "다시 쓰려면 KODAS 부가기능 → 스캔파일 관리하기를 누르세요.", yesno=True):
+                   "다시 쓰려면 KODAS 유용한 기능 → 스캔파일 관리하기를 누르세요.", yesno=True):
             try:
                 os.remove(startup_link())
             except OSError:

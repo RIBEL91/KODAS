@@ -10,6 +10,7 @@
 창 크기에 맞춰 다시 그린다.
 """
 import datetime as dt
+import os
 import tkinter as tk
 from tkinter import ttk
 
@@ -144,6 +145,8 @@ class Sidebar(HitCanvas):
         self.delete("all")
         self.clear_hits()
         P = Painter(w, h, SIDEBAR)
+        if ui_kit.GLASS:                                 # 유리 디자인: 위→아래로 옅어지는 유리빛 바탕
+            P.gradient_rrect(0, 0, w, h, 0, *ui_kit.GLASS, vertical=True)
         P.line([(w - 0.5, 0), (w - 0.5, h)], BORDER, 1)
 
         # 로고(파란 문서) + 이름 KODAS
@@ -189,17 +192,45 @@ class Sidebar(HitCanvas):
             key, label, icon = item
             on = key == self.active
             x0, x1 = 14 * k, w - 14 * k
-            if on:
+            tab = ui_kit.TAB                    # 고른 칸 모양은 디자인마다(환경 설정 → 디자인)
+            on_fg = PRIMARY_D
+            if tab == "wise":                   # WISE처럼 칸마다 테두리 있는 하늘색 단추, 고른 칸은 진한 파랑
+                tc = ui_kit.TAB_COLOR or (PRIMARY, PRIMARY_D)
+                bx0, by0, bx1, by1 = x0, y + 3 * k, x1, y + ih - 3 * k
+                P.rrect(bx0, by0, bx1, by1, 5 * k, tc[1] if on else BORDER)          # 테두리
+                P.gradient_rrect(bx0 + 1, by0 + 1, bx1 - 1, by1 - 1, 4 * k,
+                                 *(tc if on else ("#ffffff", PRIMARY_SOFT)), vertical=True)
+                if on:
+                    on_fg = "#ffffff"
+            elif on and tab == "glass":         # 반투명 흰 유리 칸: 옅은 그림자 + 흰 테두리 + 위쪽 빛
+                P.shadow(x0 + 3 * k, y + 2 * k, x1 - 3 * k, y + ih, 14 * k, alpha=34, dy=4, color=PRIMARY)
+                P.gradient_rrect(x0, y, x1, y + ih, 14 * k, "#ffffff", PRIMARY_SOFT, vertical=True)
+                P.rrect(x0, y, x1, y + ih, 14 * k, "#ffffff", outline="#bcd3f5", width=1.2, alpha=0)
+                P.rrect(x0 + 8 * k, y + 3 * k, x1 - 8 * k, y + ih * 0.45, 10 * k, "#ffffff", alpha=150)
+            elif on and tab == "fill":            # 진한 단추(남색·파랑 그라데이션) + 흰 글자
+                tc = ui_kit.TAB_COLOR or PRIMARY
+                P.shadow(x0 + 2 * k, y + 2 * k, x1 - 2 * k, y + ih, 12 * k, alpha=40, dy=3, color=PRIMARY_D)
+                if isinstance(tc, (tuple, list)):
+                    P.gradient_rrect(x0, y, x1, y + ih, 10 * k, tc[0], tc[1], vertical=True)
+                else:
+                    P.rrect(x0, y, x1, y + ih, 12 * k, tc)
+                on_fg = "#ffffff"
+            elif on and tab == "bar":           # 바탕 없이 왼쪽 막대 + 굵은 검은 글자
+                P.rrect(x0 + 2 * k, y + 11 * k, x0 + 6 * k, y + ih - 11 * k, 2 * k, PRIMARY)
+                on_fg = TEXT
+            elif on:
                 P.rrect(x0, y, x1, y + ih, 12 * k, PRIMARY_SOFT)
-            P.icon(icon, x0 + 30 * k, y + ih / 2, 19 * k, PRIMARY if on else "#4b5567")
+            P.icon(icon, x0 + 30 * k, y + ih / 2, 19 * k,
+                   ("#ffffff" if tab in ("fill", "wise") else PRIMARY) if on else
+                   (PRIMARY_D if tab == "wise" else "#4b5567"))
             t = self.create_text(x0 + 58 * k, y + ih / 2, anchor="w", text=label,
                                  font=(FONT, fs(11.5, k, 9), "bold" if on else "normal"),
-                                 fill=PRIMARY_D if on else TEXT)
+                                 fill=on_fg if on else TEXT)
             cmd = self.commands.get(key)
             self.rects[key] = (x0, y, x1, y + ih)
             self.add_hit((x0, y, x1, y + ih), cmd,
-                         (lambda t=t, on=on: lambda v: self.itemconfigure(
-                             t, fill=PRIMARY_D if (v or on) else TEXT))())
+                         (lambda t=t, on=on, fg=on_fg: lambda v: self.itemconfigure(
+                             t, fill=fg if on else (PRIMARY_D if v else TEXT)))())
             y += ih + 8 * k
 
         # 나의 공문 작성 밑: [품질평가서 작성] 큰 네모 칸(둥근 모서리·그라데이션·그림자)
@@ -721,13 +752,21 @@ Landing = Home      # 예전 이름
 # ======================================================================
 #  서식 고르기
 # ======================================================================
+RIGHT_BUNDLES = ("임대·계약",)     # 매월 서식이지만 오른쪽 '기타 공문'에 보이는 묶음(사용자 2026-12-08)
+
+
+def side(t) -> str:
+    """서식 고르기에서 놓이는 칸: 매월(왼쪽)·수시(오른쪽 기타 공문)·매주."""
+    return "수시" if (t.bundle or "") in RIGHT_BUNDLES else t.cycle
+
+
 def display_numbers(items) -> dict:
     """서식 고르기 화면에 보이는 번호 {번호(키): 1, 2, …} — 한 분야의 서식들 [(키, 서식)].
     매월·매주·수시 묶음마다 1부터, 펼침 묶음이 있으면 묶음 차례(BUNDLES) → 묶음 안 차례로 센다.
     공문 작성 화면 제목도 이 번호를 써서 두 화면 번호가 같게 한다."""
     out = {}
     for cycle in ("매월", "매주", "수시"):
-        mine = [it for it in items if it[1].cycle == cycle]
+        mine = [it for it in items if side(it[1]) == cycle]
         if any(t.bundle for _, t in mine):
             mine.sort(key=lambda it: Picker._bundle_rank(Picker, it[1]))
         out.update({n: j for j, (n, _) in enumerate(mine, 1)})
@@ -791,9 +830,56 @@ class Picker(tk.Frame):
         rank = (self.BUNDLES.index(b), "") if b in self.BUNDLES else (len(self.BUNDLES), b)
         return rank + (t.sort_key,)
 
+    # 갱신계약 묶음 안: 영구임대·국민임대 서식을 따로 접는다(접은 것은 다음에 켜도 접혀 있다, 사용자 2026-12-08)
+    SUB_GROUPS = {"갱신계약": ("영구임대", "국민임대")}
+
+    def _sub_closed(self) -> set:
+        if not hasattr(self, "_closed"):
+            try:
+                import json, paths
+                with open(os.path.join(paths.data_dir(), "서식고르기_접기.json"), encoding="utf-8") as f:
+                    self._closed = set(json.load(f))
+            except Exception:
+                self._closed = set()
+        return self._closed
+
     def _toggle(self, bundle: str):
-        self.opened ^= {bundle}
+        if "·" in bundle and bundle.split("·", 1)[0] in self.SUB_GROUPS:
+            closed = self._sub_closed()
+            closed ^= {bundle}
+            try:
+                import json, paths
+                with open(os.path.join(paths.data_dir(), "서식고르기_접기.json"), "w", encoding="utf-8") as f:
+                    json.dump(sorted(closed), f, ensure_ascii=False)
+            except Exception:
+                pass
+        else:
+            self.opened ^= {bundle}
         self.draw()
+
+    def _bundle_rows(self, cv, x, y, w, b, mine, k, nos, searching) -> float:
+        """펼친 묶음의 서식 줄. 갱신계약은 영구임대·국민임대를 작은 묶음으로 나눠 따로 접는다."""
+        subs = self.SUB_GROUPS.get(b)
+        if not subs or searching:
+            for n, t in mine:
+                y = self._row(cv, x, y, w, n, t, k, no=f"{nos[n]:02d}")
+            return y
+        rest = list(mine)
+        for sub in subs:
+            group = [(n, t) for n, t in rest if f"({sub})" in t.file_name]
+            if not group:
+                continue
+            rest = [it for it in rest if it not in group]
+            key = f"{b}·{sub}"
+            opened = key not in self._sub_closed()
+            y = self._fold_head(cv, x, y, w, sub, len(group), opened, k, key=key, small=True)
+            if opened:
+                for n, t in group:
+                    y = self._row(cv, x + 14 * k, y, w - 14 * k, n, t, k, no=f"{nos[n]:02d}")
+                y += 4 * k
+        for n, t in rest:
+            y = self._row(cv, x, y, w, n, t, k, no=f"{nos[n]:02d}")
+        return y
 
     def _wheel(self, e):
         top, bottom = self.cv.yview()
@@ -910,11 +996,11 @@ class Picker(tk.Frame):
         col_w = (cw - mx * 2 - cgap) / 2 if two else cw - mx * 2
         bottom = top
         col_end = [top, top]
-        sections = [s for s in self.SECTIONS if s[0] != "매주" or any(t.cycle == "매주" for _, t in self.items)]
+        sections = [s for s in self.SECTIONS if s[0] != "매주" or any(side(t) == "매주" for _, t in self.items)]
         for i, (cycle, label, eng) in enumerate(sections):
-            fold = any(t.bundle for _, t in self.items if t.cycle == cycle)
+            fold = any(t.bundle for _, t in self.items if side(t) == cycle)
             nos = display_numbers(self.items)
-            mine = [(n, t) for n, t in shown if t.cycle == cycle]
+            mine = [(n, t) for n, t in shown if side(t) == cycle]
             col = i % 2 if two else 0
             x = mx + col * (col_w + cgap)
             if two:
@@ -957,8 +1043,7 @@ class Picker(tk.Frame):
                 y = self._fold_head(cv, x_in, y, w_in, b, len(mine), opened, k)
                 if opened:
                     y += 4 * k
-                    for n, t in mine:
-                        y = self._row(cv, x_in + 14 * k, y, w_in - 14 * k, n, t, k, no=f"{nos[n]:02d}")
+                    y = self._bundle_rows(cv, x_in + 14 * k, y, w_in - 14 * k, b, mine, k, nos, searching)
                     y += 6 * k
         else:
             for n, t in items:
@@ -1018,7 +1103,7 @@ class Picker(tk.Frame):
             cv.create_text(x + w - 8 * k - cw_ / 2, y + 12 * k, text=wl, font=(FONT, _fs(8, k, 7)),
                            fill=TINTS[wt][1], tags=tag)
         yy = cv.bbox(title)[3] + 4 * k
-        cyc = {"매월": "매월 작성", "매주": "매주 작성"}.get(t.cycle, "기타 공문")
+        cyc = {"매월": "매월 작성", "매주": "매주 작성"}.get(side(t), "기타 공문")
         cv.create_text(tx, yy, anchor="nw", text=f"{cyc}  ·  {t.bundle or t.group}", tags=tag,
                        font=(FONT, _fs(9, k, 8)), fill=SUB)
         yy += 22 * k
@@ -1067,10 +1152,11 @@ class Picker(tk.Frame):
         cv.tag_bind(tag, "<Button-1>", lambda _e: self.on_pick(n))
         return y2
 
-    def _fold_head(self, cv, x, y, col_w, name, count, opened, k) -> float:
-        """펼침 묶음 머리: ▸/▾ + 이름 + 서식 수. 누르면 펼치거나 접는다."""
-        tag = f"fold_{abs(hash(name))}"      # 태그에 띄어쓰기가 있으면 Tk가 둘로 쪼개 클릭이 안 먹는다
-        hh = 40 * k
+    def _fold_head(self, cv, x, y, col_w, name, count, opened, k, key: str = "", small: bool = False) -> float:
+        """펼침 묶음 머리: ▸/▾ + 이름 + 서식 수. 누르면 펼치거나 접는다. key: 접기 이름(없으면 name)."""
+        key = key or name
+        tag = f"fold_{abs(hash(key))}"      # 태그에 띄어쓰기가 있으면 Tk가 둘로 쪼개 클릭이 안 먹는다
+        hh = (32 if small else 40) * k
         hit = round_rect(cv, x - 4 * k, y, x + col_w, y + hh, 10 * k, fill=HOVER_SOFT if opened else SIDEBAR,
                          outline="", tags=tag)
         cv.create_text(x + 10 * k, y + hh / 2, anchor="w", text="▾" if opened else "▸",
@@ -1087,7 +1173,7 @@ class Picker(tk.Frame):
             cv.config(cursor="hand2" if on else "")
         cv.tag_bind(tag, "<Enter>", lambda _e: hover(True))
         cv.tag_bind(tag, "<Leave>", lambda _e: hover(False))
-        cv.tag_bind(tag, "<Button-1>", lambda _e: self._toggle(name))
+        cv.tag_bind(tag, "<Button-1>", lambda _e: self._toggle(key))
         return y + hh + 6 * k
 
 

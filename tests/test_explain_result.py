@@ -29,16 +29,24 @@ def test_notes_and_counts():
     hs = er.households(rows, col)
     assert [h.start for h in hs] == [3, 5, 7, 9, 11, 13] and hs[-1].end == 14
     assert hs[0].notes == []
-    assert hs[1].notes == ["소득 109% 초과"]
-    assert hs[2].notes == ["총자산 초과 최초1회 적용유예"]
-    assert hs[3].notes == ["자동차가액 초과 최초 1회 적용 유예"]
-    assert hs[4].notes == ["자동차가액 초과 퇴거대상"]          # 2024. 1. 5. 당일 계약도 퇴거대상
-    assert hs[5].notes == ["소득 160% 초과 유예"]
+    assert hs[1].notes == ["소득 109% 초과"]                       # 150% 이하 초과는 적격
+    assert hs[2].notes == ["총자산 최초1회 초과 퇴거유예"]          # 고르지 않은 부적격 → 유예
+    assert hs[3].notes == ["자동차가액 초과 퇴거유예(법개정 이전 계약자)"]
+    assert hs[4].notes == ["주택소유 퇴거안내", "자동차가액 초과 퇴거안내"]   # 유주택은 언제나 퇴거안내
+    assert hs[5].notes == ["소득 160% 최초1회 초과 퇴거유예"]
     c = er.counts(hs)
     assert c["소명총계"] == 6 and c["소득소명"] == 2
     assert c["소득적격"] == 1 and c["소득유예"] == 1          # 109%는 적격, 160%는 유예
     assert c["총자산소명"] == 0 and c["자동차소명"] == 1      # 소명접수번호가 적힌 세대만 소명요청
     assert c["총자산유예"] == 1 and c["자동차유예"] == 1 and c["자동차퇴거"] == 1
+    assert [h.no for h in er.unfit_list(hs)] == ["3", "6"]          # 유주택(5)은 고를 필요 없음
+    hs[5].evict = True                                          # 화면에서 고름(2회차 초과) → 퇴거안내
+    assert hs[5].notes == ["소득 또는 총자산 2회 초과 퇴거안내"]
+    c = er.counts(hs)
+    assert c["소득유예"] == 0 and c["소득퇴거"] == 1
+    assert [h.no for h in er.evict_targets(hs)] == ["5", "6"]
+    hs[2].evict = True
+    assert hs[2].notes == ["소득 또는 총자산 2회 초과 퇴거안내"]
     assert c["주택소명"] == 1 and c["유주택"] == 1
 
 
@@ -57,7 +65,7 @@ def test_template14_uses_counts():
     import doc_template as d
     import os
     here = os.path.dirname(__file__)
-    t = d.load(os.path.join(here, "..", "서식", "14_갱신계약 입주자격심사 소명결과.txt"))
+    t = d.load(os.path.join(here, "..", "서식", "14_갱신계약 입주자격심사 소명결과(영구임대).txt"))
     assert er.is_result_attach(t.attach_excel)
     txt = d.fill(t.body, {"기록:소득소명": "2", "기록:자동차퇴거": "1"}, {})
     assert "| 2 |" in txt and "{기록:" not in txt
@@ -68,8 +76,10 @@ def test_evict_targets_and_option_template():
     import os
 
     import doc_template as d
-    rows = HEAD + row(1, dt.datetime(2017, 2, 13))         + row(2, dt.datetime(2011, 2, 8), inc=(100, 120))         + row(3, dt.datetime(2011, 2, 8), inc=(6161541, 9250000), tot=(100, 150))         + row(4, dt.datetime(2020, 1, 1), own="Y", car=(100, 200))         + row(5, dt.datetime(2020, 1, 1), car=(45420000, 50000000))
+    rows = HEAD + row(1, dt.datetime(2017, 2, 13))         + row(2, dt.datetime(2011, 2, 8), inc=(100, 120))         + row(3, dt.datetime(2011, 2, 8), inc=(6161541, 9250000), tot=(100, 150))         + row(4, dt.datetime(2020, 1, 1), own="Y", car=(100, 200))         + row(5, dt.datetime(2024, 2, 1), car=(45420000, 50000000))
     hs = er.households(rows, er.find_columns(rows))
+    for h in hs:
+        h.evict = True                                      # 부적격 세대를 모두 고름
     t = er.evict_targets(hs)
     assert [str(h.no) for h in t] == ["3", "4", "5"]
     assert [h.evict_kind for h in t] == ["소득총자산", "주택", "자동차"]     # 한 세대 한 장(주택 > 소득·총자산 > 자동차)
@@ -77,8 +87,10 @@ def test_evict_targets_and_option_template():
     assert t[2].over_text() == "자동차가액 50,000,000원(기준가액 45,420,000원)"
     assert t[0].dong == "1" and t[0].complex == "단지"
     assert er.evict_targets(hs[:2]) == []                    # 120%는 해지 대상 아님 → 1안만
+    hs[2].evict = False
+    assert [str(h.no) for h in er.evict_targets(hs)] == ["4", "5"]   # 고르지 않으면 유예(안내문 없음)
     here = os.path.join(os.path.dirname(__file__), "..", "서식")
-    t14 = d.load(os.path.join(here, "14_갱신계약 입주자격심사 소명결과.txt"))
+    t14 = d.load(os.path.join(here, "14_갱신계약 입주자격심사 소명결과(영구임대).txt"))
     assert [n.split("_")[0] for n in t14.options] == ["8", "9", "10"] and t14.option_button
     for n in t14.options:
         opt = d.load(os.path.join(here, "선택안", n + ".txt"))

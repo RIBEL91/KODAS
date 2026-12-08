@@ -173,7 +173,8 @@ def auto_date_rule(label: str, fields: dict):
 
 
 KEY_DATES = ("갱신월", "제출기한")      # 꼭 넣어야 하는 날짜(빨간 *)
-RECORD_FIELDS = ("차수", "자격검색요청일", "조사완료일", "명의변경신청일")   # 자격검증 기록에서 채우는 입력칸
+RECORD_FIELDS = ("차수", "자격검색요청일", "조사완료일", "명의변경신청일",
+                 "수급자 조사완료일", "비수급자 조사완료일")       # 영구임대는 조사완료일이 둘   # 자격검증 기록에서 채우는 입력칸
 RECORD_COUNTS = ("총계", "세대주", "배우자", "세대원")        # {기록:…}으로 넣는 요청건수
 ROUND_DATES = ("검색결과통보일",)
 OTHER_SHEET = "명의변경"                   # 자격검증 기록 탭(권리의무승계 서식의 차수·요청일)
@@ -461,6 +462,8 @@ class App:
         self.busy = False
         self.driver = None
         self.cfg = settings_store.load()
+        import verify_log as _vl
+        _vl.KIND = _vl.kind_of_cfg(self.cfg)           # 자격검증 기록의 기본 임대유형(환경 설정)
         dtpl.set_complex(complex_info.resolve(self.cfg.get("complex_info", {})))   # 서식의 {단지:…} 칸
         self.templates: list[dtpl.Template] = []
         self.current: dtpl.Template | None = None
@@ -481,7 +484,12 @@ class App:
         self.renewal_src = ""                             # 마지막으로 읽은 갱신계약 완료처리 엑셀 (저장하지 않음)
         self.renewal_attach = ""                          # 갱신대상 엑셀로 만든 암호 붙임 파일(임시 폴더, 올린 뒤 지움)
         self.result_counts: dict | None = None            # 소명결과 엑셀에서 센 수(14번 공문 표, 저장 안 함)
+        self.result_hs: list | None = None                # 소명결과 엑셀의 세대들(메모리만, 동호·금액 — 이름 없음)
+        self.result_src = ""                              # 소명결과 원본 엑셀(고른 세대가 바뀌면 붙임을 다시 만든다)
+        self.result_dirty = False                         # 부적격자 선택이 바뀌어 붙임 비고를 다시 써야 함
         self.evict_names: list[str] = []                  # 세대마다 만든 해지·자진명도 안내문(선택안 사본) 이름
+        self.inherit_names: list[str] = []                # 소명결과 [상속주택 처분유예 안내]로 만든 안(동호마다)
+        self.inherit_open = ""                            # 동호수 칸을 연 단추: '상속' · '부적격' · ''(닫힘)
         self.option_vars: dict[str, tk.BooleanVar] = {}
         self.none_checked: dict[str, bool] = {}          # 서식별 '없음표시'(예: 소명대상 없음) 체크 (이번 실행 동안)
         self.area = "임대"                              # 시작 화면에서 고른 분야
@@ -557,7 +565,7 @@ class App:
         shortcuts = (("서식 폴더 열기", "folder", "amber", lambda: os.startfile(paths.template_dir())),
                      ("나의 공문 업로드", "upload", "green", self._import_pdf),
                      ("사용 방법", "help", "violet", self._show_help),
-                     ("부가기능", "more", "teal", self._extras_menu),
+                     ("유용한 기능", "more", "teal", self._extras_menu),
                      ("임대 담당자 업무기록", "list", "pink", self._work_records))
         self.landing = landing.Landing(self.main, self._enter_area, logo, VERSION, self._area_counts(),
                                        on_pick=self._pick_from_home,
@@ -585,6 +593,19 @@ class App:
                 self._first_start()
         if getattr(sys, "frozen", False):     # 한 달마다 내 데이터 자동 백업(KODAS 데이터 밖 'KODAS 자동백업')
             root.after(8000, self._auto_backup)
+
+    def _set_rent_kind(self):
+        """[환경 설정 → 임대유형]: 바로 저장하고 자격검증 기록·공문 작성에 적용한다."""
+        import verify_log as vl
+        kind = self.rent_kind_var.get()
+        self.cfg["rent_kind"] = kind
+        vl.KIND = kind
+        self.verify_cache = None
+        self._save_settings()
+        win = getattr(self, "_verify_win", None)
+        if win is not None and win.winfo_exists():
+            win._switch_kind(kind)
+        self.log(f"✅ 임대유형을 {kind}(으)로 정했습니다 — 자격검증 기록·갱신계약 공문에 적용됩니다.")
 
     def _toggle_autostart(self):
         """[환경 설정 → 컴퓨터를 켜면 KODAS 자동으로 켜기] 체크를 바꾸면 바로 시작프로그램 바로가기를 만들거나 지운다."""
@@ -999,7 +1020,7 @@ class App:
         import work_schedule
         out = []
         for get in (work_schedule.month_due, lambda: waitlist.month_due(waitlist.load()),
-                    lambda: verify_log.month_due(verify_log.store_load())):
+                    lambda: verify_log.month_due_all()):
             try:
                 out += get()
             except Exception as ex:          # 한쪽 파일이 깨졌어도 다른 쪽은 보여 준다
@@ -1748,6 +1769,7 @@ class App:
                   "wise_basic_complexes": self.cfg.get("wise_basic_complexes"),
                   "quality_app_imported": self.cfg.get("quality_app_imported", False),   # 품질평가서 작성기 설정 가져옴
                   "call_days": self.cfg.get("call_days", 10),             # 자격검증 기록: 소명기간(일)
+                  "rent_kind": self.cfg.get("rent_kind", ""),            # 환경 설정 임대유형(영구임대·국민임대)
                   "scan_lock": self.cfg.get("scan_lock", {}),            # 스캔파일 관리(폴더·암호는 암호화)
                   "scan_resident_moved": self.cfg.get("scan_resident_moved", False),   # 상주 모드로 한 번 옮김
                   "권리의무승계": self.cfg.get("권리의무승계", {}),          # 관리소 주소·형별현황·저장 폴더(개인정보 없음)
@@ -1949,7 +1971,9 @@ class App:
             pii_guard.remove(self.renewal_attach)
             self.renewal_attach = ""
         self.result_counts = None
+        self.result_hs, self.result_dirty = None, False
         self._clear_evict_docs()              # 소명결과 해지 안내문(세대마다)은 그 엑셀과 함께 뺀다
+        self._clear_inherit_docs()
         self._set_write_title()
         self._build_inputs()
         self._refresh()
@@ -1972,7 +1996,8 @@ class App:
         if self._none(t) or t.options_hidden:   # 소명대상 없음·선택안 가림이면 안내문(선택안)을 쓰지 않는다
             return []
         if explain_result.is_result_attach(t.attach_excel):   # 소명결과: 세대마다 만든 해지 안내문
-            return [self.option_docs[n] for n in getattr(self, "evict_names", []) if n in self.option_docs]
+            return [self.option_docs[n] for n in getattr(self, "evict_names", []) + self.inherit_names
+                    if n in self.option_docs]
         names = self.option_pick.get(t.file_name)
         if names is None:                       # 처음에는 첫 번째 선택안만 체크(단추로 붙이는 서식은 안 붙임)
             names = [] if t.option_button else t.options[:1]
@@ -2053,12 +2078,12 @@ class App:
         self._help("해지·자진명도 안내: 소명결과 엑셀의 주택소유 Y · 소득 150% 초과 · 총자산 초과 · 자동차 초과 세대마다 "
                    "안내문을 한 장씩 만들고 그 세대('동 호 입주자 귀하')만 수신자로 넣습니다. 없으면 1안만 작성합니다.")
         picked = self._picked_options(t)
-        if not picked:
+        if not any(d.file_name in self.evict_names for d in picked):
             msg = ("퇴거대상 세대가 없어 1안만 작성합니다" if self.result_counts is not None
                    else "소명결과 엑셀을 넣으면 퇴거대상 세대마다 해지·자진명도 안내문(2안부터)을 붙입니다")
-            ttk.Label(parent, text="2안 없음 — " + msg, foreground=UPLOAD_FG, font=FONT_B).grid(
+            ttk.Label(parent, text="해지 안내 없음 — " + msg, foreground=UPLOAD_FG, font=FONT_B).grid(
                 row=row, column=0, columnspan=6, sticky="w", padx=12, pady=(3, 4))
-            return row + 1
+            row += 1
         for i, doc in enumerate(picked):
             box = ttk.Frame(parent)
             box.grid(row=row, column=0, columnspan=6, sticky="w", padx=12, pady=(2, 2))
@@ -2066,8 +2091,162 @@ class App:
             ttk.Label(box, text=doc.title, font=FONT_B).pack(side="left")
             ttk.Label(box, text=f"  ✅ {getattr(doc, 'evict_unit', '')} 입주자", foreground="#1a7f37",
                       font=FONT_B).pack(side="left")
+            if doc.file_name in self.inherit_names:
+                due = doc.extra_values.get(dtpl.RECORD_PREFIX + "처분기한", "")
+                if due:
+                    ttk.Label(box, text=f"  · 제출기한 {due}", foreground=ui_kit.SUB, font=FONT).pack(side="left")
+                ttk.Button(box, text="✕ 빼기", command=lambda n=doc.file_name: self._drop_inherit(n)).pack(
+                    side="left", padx=(8, 0))
             row += 1
         return row
+
+    INHERIT_DOC = "11_"
+    UNFIT_DOCS = (("주택소유", "8_"), ("소득·총자산", "9_"), ("자동차", "10_"))    # 부적격 사유 → 해지 안내 선택안
+
+    def _build_manual_adds(self, f, r: int) -> int:
+        """소명결과(차수 밑): [상속주택 처분유예 안내] · [부적격자 계약만료 통보] — 누르면 옆에 동호수, 넣으면 그 세대 안 하나."""
+        # 상속주택 처분유예 안내
+        bar = ttk.Frame(f)
+        bar.grid(row=r, column=0, columnspan=6, sticky="w", padx=(60, 8), pady=(2, 2))
+        ttk.Button(bar, text="＋ 상속주택 처분유예 안내", style="Accent.TButton", width=24,
+                   command=lambda: self._open_manual("상속")).pack(side="left")
+        if self.inherit_open == "상속":
+            ttk.Label(bar, text="  동호수", font=FONT_B).pack(side="left")
+            var = tk.StringVar()
+            ent = ttk.Entry(bar, textvariable=var, width=14, font=FONT)
+            ent.pack(side="left", padx=(6, 4))
+            ent.bind("<Return>", lambda _e: self._add_inherit(var.get()))
+            ttk.Button(bar, text="넣기", command=lambda: self._add_inherit(var.get())).pack(side="left")
+            ttk.Label(bar, text="  예: 303동 1106호 · 제출기한은 오늘부터 3개월", foreground=SUB, font=FONT).pack(side="left")
+            ent.after(50, ent.focus_set)
+        r += 1
+        # 부적격자 계약만료 통보: 소명결과 엑셀의 부적격 세대(유주택 빼고)를 고른다 → 고른 세대 퇴거안내, 나머지 유예
+        bar = ttk.Frame(f)
+        bar.grid(row=r, column=0, columnspan=6, sticky="w", padx=(60, 8), pady=(2, 2))
+        ttk.Button(bar, text="＋ 부적격자 계약만료 통보", style="Accent.TButton", width=24,
+                   command=lambda: self._open_manual("부적격")).pack(side="left")
+        hs = self.result_hs
+        if hs is None:
+            ttk.Label(bar, text="  붙임 엑셀(소명결과)을 넣으면 부적격 세대가 여기에 나옵니다", foreground=SUB,
+                      font=FONT).pack(side="left")
+        else:
+            unfit = explain_result.unfit_list(hs)
+            houses = sum(h.house_own for h in hs)
+            ttk.Label(bar, text=f"  부적격 {len(unfit)}세대 · 고른 세대 = 2회차 초과 퇴거안내, 나머지 = 최초1회 퇴거유예"
+                                + (f" · 유주택 {houses}세대는 언제나 퇴거안내" if houses else ""),
+                      foreground=SUB, font=FONT).pack(side="left")
+            if self.inherit_open == "부적격":
+                for h in unfit:
+                    r += 1
+                    v = tk.BooleanVar(value=h.evict)
+                    ttk.Checkbutton(f, variable=v, text=f"{h.dong}동 {h.ho}호 · " + ", ".join(h.evict_reasons),
+                                    command=lambda h=h, v=v: self._pick_unfit(h, v.get())).grid(
+                        row=r, column=0, columnspan=6, sticky="w", padx=(90, 8))
+                if not unfit:
+                    r += 1
+                    ttk.Label(f, text="고를 부적격 세대가 없습니다(유주택 빼고).", foreground=SUB, font=FONT).grid(
+                        row=r, column=0, columnspan=6, sticky="w", padx=(90, 8))
+        r += 1
+        return r
+
+    def _pick_unfit(self, h, on: bool):
+        """부적격 세대를 고르거나 뺌 → 퇴거안내(해지 안내문 안)·공문 표 퇴거/유예·붙임 비고가 바뀐다."""
+        h.evict = on
+        self.result_counts = explain_result.counts(self.result_hs)
+        self.result_dirty = True
+        self.log(f"  · {h.dong}동 {h.ho}호: " + ("퇴거안내(2회차 초과)" if on else "최초1회 퇴거유예"))
+        self._set_evict_option(self.current, self.result_hs)      # 안을 다시 만들고 화면도 다시 그린다
+        self._refresh()
+
+    def _result_attach_ready(self) -> bool:
+        """고른 부적격 세대가 바뀌었으면 붙임 엑셀 비고를 다시 쓴다(퇴거안내/퇴거유예)."""
+        if not (self.result_dirty and self.result_hs is not None and self.result_src):
+            return True
+        evict = {explain_result.key(h) for h in self.result_hs if h.evict}
+        try:
+            self.log("붙임 엑셀 비고를 고른 세대에 맞게 다시 씁니다…")
+            new, c, hs = explain_result.make(self.result_src, pii_guard.temp_dir(),
+                                             self.current.attach_excel, evict=evict)
+        except Exception as ex:
+            messagebox.showerror("붙임 엑셀", f"붙임 엑셀 비고를 다시 쓰지 못했습니다.\n\n이유: {attach_fix(ex)}",
+                                 parent=self.root)
+            return False
+        if new != self.renewal_attach:
+            pii_guard.remove(self.renewal_attach)
+        self.renewal_attach, self.result_dirty = new, False
+        self._show_renewal_attach()
+        return True
+
+    def _open_manual(self, kind: str):
+        self.inherit_open = "" if self.inherit_open == kind else kind
+        self._build_inputs(keep=True)
+
+    @staticmethod
+    def _add_months(d: dt.date, n: int) -> dt.date:
+        y, m = divmod(d.month - 1 + n, 12)
+        y, m = d.year + y, m + 1
+        last = (dt.date(y + (m == 12), m % 12 + 1, 1) - dt.timedelta(days=1)).day
+        return dt.date(y, m, min(d.day, last))
+
+    def _add_inherit(self, text: str, kind: str = "상속", why: str = ""):
+        """동호수 세대에 안내문 한 장(선택안 사본, 수신자 = 그 세대).
+        상속: 상속주택 처분유예기간 소명 안내(제출기한 = 작성일 + 3개월). 부적격: 사유별 계약해지·자진명도 안내."""
+        title = "상속주택 처분유예 안내" if kind == "상속" else "부적격자 계약만료 통보"
+        m = re.search(r"(\d+)\D+(\d+)", text or "")
+        if not m:
+            messagebox.showinfo(title, "동호수를 적어 주세요. (예: 303동 1106호 또는 303-1106)", parent=self.root)
+            return
+        dong, ho = m.group(1), m.group(2)
+        head = self.INHERIT_DOC if kind == "상속" else dict(self.UNFIT_DOCS).get(why, "8_")
+        base = next((d for n, d in self.option_docs.items() if n.startswith(head) and " (" not in n
+                     and d is not None and not n[len(head):len(head) + 1].isdigit()), None)
+        if base is None:
+            messagebox.showerror(title, f"선택안 폴더에 '{head}…' 서식이 없습니다.", parent=self.root)
+            return
+        unit = f"{dong}동 {ho}호"
+        prefix = self._complex_values().get("단지명", "") or self._complex_values().get("단지약칭", "")   # 수신자: 광주양림2 203동 201호 입주자 귀하
+        who = [explain_list.Household(no="1", name="입주자", dong=dong, ho=ho)]
+        pii_guard.check_upload([p.receiver(prefix) for p in who])
+        doc = copy.copy(base)
+        doc.path = os.path.join(os.path.dirname(base.path), f"{base.file_name} ({dong}-{ho}).txt")
+        name = doc.file_name
+        if name in self.inherit_names:
+            self.log(f"  · {unit} {title}는 이미 넣었습니다")
+            return
+        doc.evict_unit = unit
+        if kind == "상속":
+            due = self._add_months(dt.date.today(), 3)
+            doc.extra_values = {dtpl.RECORD_PREFIX + "처분기한": dtpl.fmt_date(due, "일요일")}
+            note = f"제출기한 {dtpl.fmt_date(due, '일요일')}"
+        else:
+            doc.extra_values = {}
+            note = f"사유 {why}"
+        self.option_docs[name] = doc
+        self.explain_fill[name] = (who, prefix)
+        self.option_uploads[name] = self._explain_file(name)
+        self.option_counts[name] = 1
+        self.inherit_names.append(name)
+        self.inherit_open = ""
+        self.log(f"  · {title}: {unit} 입주자, {note}")
+        self._build_inputs(keep=True)
+        self._refresh()
+
+    def _drop_inherit(self, name: str):
+        self._drop_explain_file(name)
+        for d in (self.option_uploads, self.option_counts, self.option_docs):
+            d.pop(name, None)
+        if name in self.inherit_names:
+            self.inherit_names.remove(name)
+        self._build_inputs(keep=True)
+        self._refresh()
+
+    def _clear_inherit_docs(self):
+        for n in list(self.inherit_names):
+            self._drop_explain_file(n)
+            for d in (self.option_uploads, self.option_counts, self.option_docs):
+                d.pop(n, None)
+        self.inherit_names = []
+        self.inherit_open = ""
 
     EVICT_KIND_DOC = {"주택": "8_", "소득총자산": "9_", "자동차": "10_"}
 
@@ -2083,7 +2262,7 @@ class App:
     def _set_evict_option(self, t: dtpl.Template, hs: list) -> str:
         """퇴거대상 세대마다 해지 안내문 한 장(선택안 사본, 수신자 = 그 세대). 돌려주는 값: 안내 글."""
         self._clear_evict_docs()
-        prefix = self._complex_values().get("단지약칭", "")
+        prefix = self._complex_values().get("단지명", "") or self._complex_values().get("단지약칭", "")
         targets = explain_result.evict_targets(hs)
         made = []
         for h in targets:
@@ -2091,7 +2270,7 @@ class App:
             base = self.option_docs.get(base_name)
             if base is None:
                 continue
-            who = [explain_list.Household(no=h.no, name="입주자", dong=h.dong, ho=h.ho, complex=h.complex)]
+            who = [explain_list.Household(no=h.no, name="입주자", dong=h.dong, ho=h.ho)]
             pii_guard.check_upload([p.receiver(prefix) for p in who])   # 주민번호·전화번호가 섞이면 멈춘다
             doc = copy.copy(base)
             unit = f"{h.dong}동 {h.ho}호"
@@ -2578,6 +2757,8 @@ class App:
             r += 1
         self._move_front(f, [x for d in docs for x in d.front if x in self.text_widgets],
                          next((d.name_after for d in docs if d.name_after), ""))
+        if explain_result.is_result_attach(t.attach_excel) and not self._none(t):   # 소명결과: 차수 밑에 안 추가 단추
+            r = self._build_manual_adds(f, r)
         if self.auto_dates or self.found_labels:
             self.auto_label = ttk.Label(f, foreground="#1a5fb4")
             self.auto_label.grid(row=r, column=0, columnspan=6, sticky="w", padx=8, pady=(0, 4))
@@ -2660,8 +2841,13 @@ class App:
         if not any("차수" in d.input_fields() or dtpl.RECORD_PREFIX in d._all_text() for d in docs):
             return None
         labels = {lb for d in docs for lb, _ in d.date_fields()}
+        # 영구임대·국민임대: 서식 이름에 있으면 그것, 없으면 환경 설정의 임대유형
+        self.record_kind = next((k for d in docs for k in (vl.kind_of_title(d.file_name), vl.kind_of_title(d.title)) if k),
+                                "") or vl.kind_of_cfg(self.cfg)
+        # 영구임대 '갱신 추가' 공문은 그 달의 추가세대 줄을 쓴다
+        self.record_extra = any(vl.EXTRA in d.file_name for d in docs)
         if "갱신월" in labels:
-            return vl.RENEW
+            return vl.sheets(self.record_kind)[0]
         if "검색월" in labels:
             return vl.REGULAR
         if "명의변경신청일" in labels or any("권리의무승계" in d.title or "명의변경" in d.title for d in docs):
@@ -2674,7 +2860,9 @@ class App:
         """자격검증 기록(KODAS 안에 따로 저장한 것)을 읽어 둔다. 기록이 아직 없으면 처음 한 번만
         바탕화면 관계철 엑셀에서 가져온다(몇 초 걸리므로 따로). 다 읽으면 화면을 다시 채운다."""
         import verify_log as vl
-        if getattr(self, "verify_loading", False) or (getattr(self, "verify_cache", None) is not None and not force):
+        kind = getattr(self, "record_kind", "") or vl.KIND
+        if getattr(self, "verify_loading", False) or (getattr(self, "verify_cache", None) is not None and not force
+                                                      and getattr(self, "verify_cache_kind", "") == kind):
             return
         excel = "" if vl.store_exists() else vl.default_book()
         self.verify_loading = True
@@ -2683,8 +2871,8 @@ class App:
         def work():
             try:
                 if excel:
-                    vl.store_import_excel(excel)
-                box["book"] = vl.store_book()
+                    vl.store_import_excel(excel, kind)
+                box["book"] = vl.store_book(kind)
             except Exception as ex:
                 box["err"] = ex
         th = threading.Thread(target=work, daemon=True)
@@ -2696,6 +2884,10 @@ class App:
                 return
             self.verify_loading = False
             self.verify_cache = box.get("book") or False
+            self.verify_cache_kind = kind
+            if kind != (getattr(self, "record_kind", "") or vl.KIND):     # 읽는 동안 다른 유형 서식을 골랐다
+                self._load_verify_book(force=True)
+                return
             if "err" in box:
                 self.log(f"⚠️ 자격검증 기록을 읽지 못했습니다: {box['err']}")
             self._refresh()
@@ -2737,6 +2929,7 @@ class App:
     def _verify_record(self, dates: dict) -> dict | None:
         """그 달(갱신월·검색월)의 자격검증 기록 줄. 같은 달 줄이 여럿이면 요청건수(총계)가 가장 큰 줄.
         권리의무승계 서식은 명의변경 줄(_name_change_record)."""
+        import verify_log as vl
         sheet, month = self._record_month(dates)
         book = getattr(self, "verify_cache", None)
         if sheet is None or not month or not book:
@@ -2745,9 +2938,68 @@ class App:
             return self._name_change_record(book, month)
         label = f"{month.year % 100:02d}-{month.month}월"
         cands = [r for r in book.rows.get(sheet.key, []) if str(r.get("입주자격검색", "")).strip() == label]
+        if getattr(self, "record_extra", False):   # 영구임대 '갱신 추가' 공문: 'YY-M월 추가세대' 줄
+            cands = self._extra_rows(book, sheet, label)
         if not cands:
             return None
         return max(cands, key=lambda r: r["총계"] if isinstance(r.get("총계"), (int, float)) else -1)
+
+    def _grade_rec(self, dates: dict, grade: str) -> dict | None:
+        """영구임대 갱신계약: 그 달의 수급자(또는 비수급자) 줄."""
+        import verify_log as vl
+        sheet, month = self._record_month(dates)
+        book = getattr(self, "verify_cache", None)
+        if sheet is None or not book or not isinstance(month, dt.date):
+            return None
+        label = f"{month.year % 100:02d}-{month.month}월"
+        rows = self._extra_rows(book, sheet, label) if getattr(self, "record_extra", False) else [
+            r for r in book.rows.get(sheet.key, []) if str(r.get("입주자격검색", "")).strip() == label]
+        hit = [r for r in rows if r.get(vl.GRADE) == grade]
+        return hit[-1] if hit else None
+
+    def _extra_rows(self, book, sheet, label: str) -> list:
+        """그 달 추가세대 줄들. 추가세대가 여러 번이면 적은 차수가 같은 묶음."""
+        import verify_log as vl
+        rows = [r for r in book.rows.get(sheet.key, []) if str(r.get("입주자격검색", "")).strip() == vl.extra_label(label)]
+        n = self._round()
+        if n and n != getattr(self, "record_auto", {}).get("차수"):
+            hit = [r for r in rows if re.sub(r"\D", "", str(r.get("차수") or "")) == n]
+            if hit:
+                i = rows.index(hit[0])
+                rows = rows[i:i + 2]
+        return rows
+
+    def _grade_survey(self, dates: dict, grade: str):
+        r = self._grade_rec(dates, grade)
+        return r["조사완료일"] if r and isinstance(r.get("조사완료일"), dt.date) else None
+
+    def _perm_values(self, values: dict, dates: dict) -> None:
+        """영구임대 입주자격심사 결과 표: {기록:수급_총계} · {기록:일반_세대주} · {기록:일반_소명_소득} …
+        수급 묶음(주택·분양권·행복e음)은 소명대상 0, 일반 묶음(주택·분양권·소득·총자산·자동차)은 소명대상 엑셀의 수."""
+        P = dtpl.RECORD_PREFIX
+        for grade, pre in (("수급자", "수급_"), ("비수급자", "일반_")):      # 추가세대 공문은 추가세대 두 줄
+            r = self._grade_rec(dates, grade)
+            if r is None:
+                continue
+            for k in RECORD_COUNTS:
+                if r.get(k) not in ("", None):
+                    values[P + pre + k] = str(r[k])
+        def num(k):
+            try:
+                return int(float(str(values.get(P + k, "")).replace(",", "")))
+            except ValueError:
+                return None
+        a = num("수급_세대주")
+        if a is not None:
+            values[P + "수급_제외_주택"] = str(a)
+        people = self.explain_people if self.explain_people is not None and not (
+            self.current is not None and self._none(self.current)) else []
+        a = num("일반_세대주")
+        for g in explain_list.GROUPS:
+            c = sum(g in p.flags for p in people)
+            values[P + "일반_소명_" + g] = str(c)
+            if a is not None:
+                values[P + "일반_제외_" + g] = str(max(a - c, 0))
 
     def _record_widget_value(self, label: str):
         if label in getattr(self, "text_widgets", {}):
@@ -2794,13 +3046,15 @@ class App:
         name = self._record_name(month)
         rec = self._verify_record(dates)
         if rec is None:
-            lbl.config(text=f"📒 자격검증 기록({sheet.key})에 {name} 줄이 없습니다 — 차수·날짜·요청건수는 직접 넣어 주세요",
+            lbl.config(text=f"📒 자격검증 기록({getattr(self, 'record_kind', '')} {sheet.key})에 {name} 줄이 없습니다 — 차수·날짜·요청건수는 직접 넣어 주세요",
                        foreground="#b45309")
             return
         want = {"차수": re.sub(r"\D", "", str(rec.get("차수") or "")),
                 "자격검색요청일": rec.get("요청일"),
                 "조사완료일": rec.get("조사완료일") or rec.get("조사완료일(문서통보일)"),
-                "명의변경신청일": rec.get("명의변경 신청일")}
+                "명의변경신청일": rec.get("명의변경 신청일"),
+                "수급자 조사완료일": self._grade_survey(dates, "수급자"),       # 영구임대: 그 달 수급자 줄
+                "비수급자 조사완료일": self._grade_survey(dates, "비수급자")}   # · 비수급자 줄의 조사완료일
         auto, init = self.record_auto, getattr(self, "record_initial", {})
         for label, val in want.items():
             if val in ("", None):
@@ -2832,12 +3086,15 @@ class App:
             parts.append(f"요청일 {dtpl.fmt_date(rec['요청일'], '일')}")
         if isinstance(want["조사완료일"], dt.date):
             parts.append(f"조사완료일 {dtpl.fmt_date(want['조사완료일'], '일')}")
+        for sk in ("수급자 조사완료일", "비수급자 조사완료일"):
+            if isinstance(want[sk], dt.date):
+                parts.append(f"{sk} {dtpl.fmt_date(want[sk], '일')}")
         if rec.get("총계") not in ("", None):
             parts.append(f"요청 {rec['총계']}건(세대주 {rec.get('세대주', 0)} · 배우자 {rec.get('배우자', 0)} · "
                          f"세대원 {rec.get('세대원', 0)})")
         if month in ROUND_SHEETS:
             name = str(rec.get("입주자격검색", "")).replace(chr(10), " ")
-        lbl.config(text=f"📒 자격검증 기록({sheet.key}) {name}: " + " · ".join(p for p in parts if p)
+        lbl.config(text=f"📒 자격검증 기록({getattr(self, 'record_kind', '')} {sheet.key}) {name}: " + " · ".join(p for p in parts if p)
                    + "  → 공문에 넣었습니다(직접 고친 칸은 그대로)", foreground="#1a7f37")
 
     def _round(self) -> str:
@@ -2898,6 +3155,15 @@ class App:
                 for i, x in enumerate(links, 1)]
 
     # ---------- 차수 → 기록물등록대장 조회 ----------
+    def _month_from_excel(self, review) -> bool:
+        """소명결과 엑셀로 갱신월을 정했으면(갱신계약시작일 하루 전 달) 차수로 찾은 문서의 갱신월로 덮지 않는다."""
+        m = getattr(self, "result_month", None)
+        if m is None or self.result_hs is None:
+            return False
+        if review.renewal_month != m:
+            self.log(f"  {review.title} — {review.doc_number}: 갱신월은 소명결과 엑셀 값 {m:%Y-%m} 그대로 둡니다")
+        return True
+
     def _lookup_round(self, then=None):
         """'주택소유 전산검색 결과 통보(N차 …)'를 기록물등록대장에서 찾아 통보일·요청일을 채운다."""
         box = self.text_widgets.get("차수")
@@ -2940,13 +3206,13 @@ class App:
             n, review = result
             if n is None:
                 self.found = (raw, {})
-                if review and "갱신월" in self.date_widgets:
+                if review and "갱신월" in self.date_widgets and not self._month_from_excel(review):
                     self.date_widgets["갱신월"].set_date(review.renewal_month)
                 self._refresh()
                 if then:
                     then()
                 return
-            if review and "갱신월" in self.date_widgets:
+            if review and "갱신월" in self.date_widgets and not self._month_from_excel(review):
                 self.date_widgets["갱신월"].set_date(review.renewal_month)
                 self.log(f"  {review.title} — {review.doc_number}, 갱신월 {review.renewal_month:%Y-%m}")
             elif uses_review:
@@ -3189,6 +3455,7 @@ class App:
             self.renewal_attach = ""
             if self.result_counts is not None:
                 self.result_counts = None
+                self.result_hs, self.result_dirty = None, False
                 self._clear_evict_docs()            # 세대마다 만든 해지 안내문도 뺀다
                 self._build_inputs(keep=True)
                 self._refresh()
@@ -3227,11 +3494,14 @@ class App:
         try:
             if explain_result.is_result_attach(name):   # 소명결과: 비고(초과 여부)를 적고 수를 세어 공문 표에 넣는다
                 self.renewal_attach, self.result_counts, hs = explain_result.make(src, pii_guard.temp_dir(), name)
+                self.result_hs, self.result_src, self.result_dirty = hs, src, False
+                self.inherit_open = "부적격" if explain_result.unfit_list(hs) else self.inherit_open
                 result_txt = ("\n\n비고 칸에 초과 여부를 적었고, 공문 표에 수를 넣었습니다.\n"
                               + explain_result.summary(self.result_counts)
                               + self._set_evict_option(self.current, hs))    # 퇴거대상 → 2안 해지 통보 수신자
                 # 갱신월: 갱신계약시작일 하루 전(계약만료일)의 달 — 예: 시작 2027-02-01 → 만료 1월 31일 → 1월 갱신
                 end, month = explain_result.expiry_and_month(hs)
+                self.result_month = month
                 if month and "갱신월" in self.date_widgets:
                     self.date_widgets["갱신월"].set_date(month)
                     result_txt += f"\n\n갱신월: {month.year}년 {month.month}월 (계약만료일 {dtpl.fmt_date(end, '일')})"
@@ -3440,6 +3710,8 @@ class App:
                     values[dtpl.RECORD_PREFIX + k] = str(rec[k])
             if rec.get("차수") not in ("", None):
                 values[dtpl.RECORD_PREFIX + "차수"] = re.sub(r"\D", "", str(rec["차수"]))
+        # 영구임대(08): 표가 수급 · 일반(비수급) 두 묶음 — 자격검증 기록의 두 줄에서 요청건수를 넣는다
+        self._perm_values(values, dates)
         # 소명대상 엑셀: 구분별 소명대상 세대수(ⓒ, 소명요청 세대수·건수)와 소명제외(ⓑ = 자격검색 세대수ⓐ − ⓒ)
         if self.explain_people is not None and not (self.current is not None and self._none(self.current)):
             total = values.get(dtpl.RECORD_PREFIX + "세대주")
@@ -3682,6 +3954,8 @@ class App:
             messagebox.showinfo("서식 선택", "[서식 고르기]에서 서식을 먼저 골라 주세요.")
             return
         self._current_body()
+        if not self._result_attach_ready():
+            return
         docs = self._docs()
         filled = self._all_filled()
         self._explain_files_ready()           # 메모리의 소명 명단 → 임시 엑셀(올린 뒤 바로 지움)
@@ -3941,9 +4215,9 @@ class App:
             arrows=True, badge="테스트중", modal=modal)
 
     def _extras_menu(self):
-        """바로가기 [부가기능]: 스캔파일 관리하기.
+        """바로가기 [유용한 기능]: 스캔파일 관리하기.
         (권리의무승계 서류 만들기는 2026-12-02 사용자 요청으로 뺌 — 나중에 길잡이 엑셀로 다시 만들 예정, _succession 코드는 남겨 둠)"""
-        return self._choice_menu("부가기능", (
+        return self._choice_menu("유용한 기능", (
             ("스캔파일 관리하기", "자동으로 PDF 비밀번호 걸기,\n자동으로 스캔 이미지 용량 줄이기", self._lock_dialog),))
 
     QUALITY_APP_KEYS = ("quality_xlsx", "quality_prev_xlsx", "quality_ledger_year", "quality_extra_xlsx_list",
@@ -4983,6 +5257,16 @@ class App:
         ttk.Button(b2, text="데이터 초기화", style="Danger.TButton", command=self._reset_data).pack(side="left", padx=(16, 0))
         ttk.Button(b2, text="자동 백업 폴더 열기", command=self._open_auto_backup).pack(side="left", padx=(16, 0))
         ttk.Separator(tab).pack(fill="x", pady=(14, 10))
+        # 임대유형: 자격검증 기록·갱신계약 공문의 기본(사용자 요청 2026-12-08)
+        import verify_log as vl
+        ttk.Label(tab, text="임대유형", font=(ui_kit.FONT, 13, "bold")).pack(anchor="w")
+        ttk.Label(tab, foreground=SUB, text="고른 유형으로 자격검증 기록이 열리고, 유형 표시가 없는 공문도 그 유형의 기록을 씁니다. "
+                                             "(영구임대는 갱신계약 조사완료일이 수급자·비수급자 둘)").pack(anchor="w", pady=(2, 4))
+        self.rent_kind_var = tk.StringVar(value=vl.kind_of_cfg(self.cfg))
+        rk = ttk.Frame(tab)
+        rk.pack(anchor="w")
+        ui_kit.segmented(rk, self.rent_kind_var, vl.KINDS, command=self._set_rent_kind, font_size=11).pack(side="left")
+        ttk.Separator(tab).pack(fill="x", pady=(14, 10))
         # 컴퓨터 켤 때 KODAS 자동 켜기(시작프로그램 바로가기, 사용자 요청 2026-12-08)
         ttk.Label(tab, text="자동 켜기", font=(ui_kit.FONT, 13, "bold")).pack(anchor="w")
         self.autostart_var = tk.BooleanVar(value=autostart.enabled())
@@ -5089,10 +5373,28 @@ class App:
             ui_kit.round_rect(cv, 2, 2, W - 2, H - 2, 12 * k, fill=d["page"],
                        outline=d["primary"] if picked else d["border"], width=3 if picked else 1)
             cv.create_rectangle(10 * k, 10 * k, 52 * k, H - 38 * k, fill=d["sidebar"], outline=d["border"])
-            for j in range(3):
+            tab, tc = d.get("tab", "soft"), d.get("tab_color") or d["primary"]
+            for j in range(3):                     # 왼쪽 메뉴: 첫 줄은 고른 칸 모양(디자인마다)
                 y = 22 * k + j * 18 * k
-                cv.create_rectangle(16 * k, y, 46 * k, y + 8 * k, outline="",
-                                    fill=d["soft"] if j == 0 else d["line"])
+                if tab == "wise":
+                    cv.create_rectangle(14 * k, y - 3 * k, 48 * k, y + 11 * k, outline=d["border"],
+                                        fill=tc[1] if j == 0 else d["soft"])
+                    cv.create_rectangle(20 * k, y + 2 * k, 42 * k, y + 6 * k, outline="",
+                                        fill="#ffffff" if j == 0 else d["primary_d"])
+                elif j == 0 and tab == "glass":
+                    ui_kit.round_rect(cv, 14 * k, y - 3 * k, 48 * k, y + 11 * k, 5 * k, fill="#ffffff",
+                                      outline=d["border"])
+                    cv.create_rectangle(20 * k, y + 2 * k, 42 * k, y + 6 * k, outline="", fill=d["primary"])
+                elif j == 0 and tab == "fill":
+                    cv.create_rectangle(14 * k, y - 3 * k, 48 * k, y + 11 * k, outline="",
+                                        fill=tc[1] if isinstance(tc, (tuple, list)) else tc)
+                    cv.create_rectangle(20 * k, y + 2 * k, 42 * k, y + 6 * k, outline="", fill="#ffffff")
+                elif j == 0 and tab == "bar":
+                    cv.create_rectangle(13 * k, y - 2 * k, 15 * k, y + 10 * k, outline="", fill=d["primary"])
+                    cv.create_rectangle(19 * k, y, 46 * k, y + 8 * k, outline="", fill=d["text"])
+                else:
+                    cv.create_rectangle(16 * k, y, 46 * k, y + 8 * k, outline="",
+                                        fill=d["soft"] if j == 0 else d["line"])
             h0, h1 = d["hero"]
             thumb = self._photo_preview(int(W - 70 * k), int(36 * k)) if is_photo else None
             if thumb:
@@ -5272,7 +5574,7 @@ class App:
         # 새 exe는 자기 임시 폴더(_MEI)를 따로 풀어야 한다(_relaunch가 물려받은 환경을 지운다)
         self._relaunch()
 
-    # ================= 부가기능: 스캔파일 관리하기 (PDF 암호 · 이미지 용량 줄이기) =================
+    # ================= 유용한 기능: 스캔파일 관리하기 (PDF 암호 · 이미지 용량 줄이기) =================
     SCAN_PW_DEFAULT = "981101"
     SCAN_TITLE = "스캔파일 관리하기"
 
@@ -5330,7 +5632,7 @@ class App:
         return win if win is not None and win.winfo_exists() else self.root
 
     def _lock_dialog(self):
-        """부가기능 [스캔파일 관리하기]: 스캔 폴더 자동 처리 설정."""
+        """유용한 기능 [스캔파일 관리하기]: 스캔 폴더 자동 처리 설정."""
         win = getattr(self, "_lock_win", None)
         if win is not None and win.winfo_exists():
             win.deiconify()

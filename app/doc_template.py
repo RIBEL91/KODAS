@@ -852,6 +852,10 @@ def _body_p(line: str, pt: int = FONT_PT, lh: str | None = None, hwp: bool = Fal
         # 웹한글의 굴림은 숫자·마침표·빈칸도 모두 반각(0.5em)으로 찍힌다 → 기호 폭은 칸 수로 계산
         if cell:    # 표 칸은 지금 모양을 유지한다(적용 때 2배가 되므로 절반으로 넘긴다)
             lead_w, head_w = lead_w / 2, head_w / 2
+        elif re.fullmatch(r"\d+\.\s+", head):
+            # '2. ' 같은 번호: 웹한글 굴림에서 숫자 0.5em + 마침표·빈칸 0.74em(사용자가 Shift+Tab으로 맞춘 값,
+            # 13pt '2. ' = 16.1pt) → 둘째 줄이 번호 뒤 글자에 맞는다(2026-12-08)
+            head_w = (len(head.strip()) - 1) * pt / 2 + pt * 0.74
         else:
             head_w = _units(head) * pt / 2
         lsp = int(str(lh).rstrip("%")) if _LAYOUT.get("lh") or _LAYOUT.get("cell_lh") else 0

@@ -41,27 +41,39 @@ TINTS = {                             # (옅은 바탕, 진한 색)
 # 프로그램이 시작할 때 저장된 디자인을 이 모듈의 색·글꼴에 입힌다(다른 화면은 여기 값을 가져다 쓴다).
 # 바꾼 디자인은 다시 시작하면 적용된다.
 DESIGNS = {
-    "기본 파랑": dict(font="맑은 고딕", page="#f4f7fd", sidebar="#fafbff", border="#e5eaf4", line="#e8ecf4",
-                  primary="#3d6df2", primary_d="#2b57d4", soft="#dfe8fd", hover="#eef2fc",
-                  text="#1c2433", sub="#687489", hero=("#5c93fb", "#6a5df0")),
-    "초록 숲": dict(font="나눔고딕", page="#f2f8f4", sidebar="#f9fcfa", border="#dcebe1", line="#e1ede5",
-                 primary="#1e9466", primary_d="#14724e", soft="#d5f0e3", hover="#e9f6ef",
-                 text="#1a2a21", sub="#5d7267", hero=("#3cc48f", "#178a87")),
-    "따뜻한 주황": dict(font="한컴 고딕", page="#fbf6f1", sidebar="#fffbf7", border="#efe1d3", line="#f1e5d9",
-                   primary="#dd6b1c", primary_d="#b25414", soft="#fbe3cf", hover="#fcefe4",
-                   text="#2d2219", sub="#7a6a5c", hero=("#f7a04f", "#e0573a")),
-    "보라 라벤더": dict(font="함초롬돋움", page="#f6f4fd", sidebar="#fbfaff", border="#e6e0f6", line="#e9e5f6",
-                   primary="#7552dd", primary_d="#5b3cc0", soft="#e7defb", hover="#f1ebfc",
-                   text="#221d33", sub="#6e6789", hero=("#9b7bf5", "#cf5fb6")),
+    # 기본 유리: 맑은 유리처럼 — 차가운 하늘빛 바탕, 반투명 흰 칸, 하늘·연보라 배너(2026-12-08)
+    "기본 유리": dict(font="맑은 고딕", page="#edf3fb", sidebar="#f6f9fe", border="#d6e2f2", line="#e1e9f4",
+                  primary="#3a7ff2", primary_d="#2560c8", soft="#e0ebfc", hover="#eef4fd",
+                  text="#1b2433", sub="#64728a", hero=("#3e9fe6", "#6a6de4"),
+                  tab="glass", glass=("#fbfdff", "#e6effb")),     # 왼쪽 메뉴 바탕도 위→아래 유리빛
+    # 업무 하늘: WISE 느낌 — 짙은 로열 파랑 + 옅은 하늘 칸, 메뉴는 테두리 있는 하늘색 단추(2026-12-08)
+    "업무 하늘": dict(font="돋움", page="#f3f7fc", sidebar="#e9f0f9", border="#9db6d8", line="#c3d4ea",
+                  primary="#2c5bb1", primary_d="#1c3f88", soft="#d3e2f6", hover="#e5eefa",
+                  text="#1a2538", sub="#566883", hero=("#4a7fd0", "#1f4594"),
+                  tab="wise", tab_color=("#4f86d6", "#2353a6")),
+    # 초록 숲: 흰 바탕 + 선명한 초록(포털 느낌, 2026-12-08)
+    "초록 숲": dict(font="맑은 고딕", page="#f5f6f7", sidebar="#ffffff", border="#e2e5e8", line="#e9ebee",
+                 primary="#03b452", primary_d="#028a3f", soft="#dcf6e7", hover="#effaf4",
+                 text="#111111", sub="#6f7378", hero=("#03c75a", "#00a495"),
+                 tab="bar"),                              # 고른 메뉴: 바탕 없이 굵은 글자 + 왼쪽 초록 막대
+    # 따뜻한 주황: 가을(단풍·은행·갈색) 느낌(2026-12-08)
+    "따뜻한 주황": dict(font="한컴 고딕", page="#faf4ec", sidebar="#fffaf3", border="#e9d8c4", line="#efe2d2",
+                   primary="#c2561a", primary_d="#963f10", soft="#f6dfc8", hover="#fbeddf",
+                   text="#3a2618", sub="#80664f", hero=("#e2a43a", "#a83d1c")),
     "차분한 회색": dict(font="굴림", page="#f2f3f5", sidebar="#fafafa", border="#dfe2e6", line="#e4e6e9",
                    primary="#4b5563", primary_d="#323a46", soft="#e1e4e8", hover="#eceef1",
                    text="#1f2328", sub="#6b7280", hero=("#6b7a8f", "#3a4352")),
 }
-DEFAULT_DESIGN = "기본 파랑"
+DEFAULT_DESIGN = "기본 유리"   # 예전 이름 "기본 파랑"은 없는 이름 → 기본 유리로 켜짐
+DESIGN_KEYS = ("font", "page", "sidebar", "border", "line", "primary", "primary_d", "soft", "hover",
+               "text", "sub", "hero")      # 꼭 있어야 하는 색(tab·tab_color는 골라서)
 PHOTO_DESIGN = "내 사진"          # 사진을 고르면 그 사진에서 색을 뽑고, 첫 화면 배너에 사진을 깐다
 FONT_CHOICES = ("맑은 고딕", "나눔고딕", "한컴 고딕", "함초롬돋움", "한컴산뜻돋움", "굴림", "돋움", "바탕")
 DESIGN = DEFAULT_DESIGN
 HERO_PHOTO = ""                   # 배너에 깔 사진 파일(내 사진 디자인일 때만)
+TAB = "soft"                      # 왼쪽 메뉴에서 고른 칸 모양: soft(옅은 바탕) · fill(진한 단추) · bar(왼쪽 막대) · wise(모든 칸이 테두리 단추) · glass(반투명 유리 칸)
+GLASS = None                      # glass일 때 왼쪽 메뉴 바탕 그라데이션(위, 아래)
+TAB_COLOR = None                  # fill일 때 색(한 색 또는 (위, 아래) 그라데이션), 없으면 PRIMARY
 
 
 def _hsv_hex(h: float, s: float, v: float) -> str:
@@ -124,10 +136,10 @@ def apply_design(name: str = DEFAULT_DESIGN, font: str = "", colors: dict | None
     '내 사진' 디자인은 사진에서 뽑아 저장해 둔 colors와 배너에 깔 사진 파일 photo를 쓴다.
     """
     global DESIGN, FONT, PAGE, SIDEBAR, BORDER, LINE, PRIMARY, PRIMARY_D, PRIMARY_SOFT, HOVER_SOFT
-    global TEXT, SUB, HERO, HERO_PHOTO
+    global TEXT, SUB, HERO, HERO_PHOTO, TAB, TAB_COLOR, GLASS
     HERO_PHOTO = ""
     d = None
-    if name == PHOTO_DESIGN and isinstance(colors, dict) and all(k in colors for k in DESIGNS[DEFAULT_DESIGN]):
+    if name == PHOTO_DESIGN and isinstance(colors, dict) and all(k in colors for k in DESIGN_KEYS):
         d = colors
         HERO_PHOTO = photo if photo and os.path.isfile(photo) else ""
     if d is None:
@@ -138,6 +150,7 @@ def apply_design(name: str = DEFAULT_DESIGN, font: str = "", colors: dict | None
     PAGE, SIDEBAR, BORDER, LINE = d["page"], d["sidebar"], d["border"], d["line"]
     PRIMARY, PRIMARY_D, PRIMARY_SOFT, HOVER_SOFT = d["primary"], d["primary_d"], d["soft"], d["hover"]
     TEXT, SUB, HERO = d["text"], d["sub"], tuple(d["hero"])
+    TAB, TAB_COLOR, GLASS = d.get("tab", "soft"), d.get("tab_color"), d.get("glass")
     TINTS["blue"] = (PRIMARY_SOFT, PRIMARY)      # 강조 아이콘도 디자인 색으로
 
 
@@ -249,14 +262,14 @@ class Painter:
                                  outline=rgb(outline) if outline else None,
                                  width=self.S(width) if outline else 0)
 
-    def gradient_rrect(self, x0, y0, x1, y1, r, c1, c2):
-        """왼쪽 위 c1 → 오른쪽 아래 c2 대각선 그라데이션의 둥근 사각형."""
+    def gradient_rrect(self, x0, y0, x1, y1, r, c1, c2, vertical: bool = False):
+        """왼쪽 위 c1 → 오른쪽 아래 c2 대각선 그라데이션의 둥근 사각형(vertical=True면 위 → 아래)."""
         Image = self.Image
         from PIL import ImageChops
         bw, bh = max(1, self.S(x1 - x0)), max(1, self.S(y1 - y0))
         gy = Image.linear_gradient("L").resize((bw, bh))                 # 위 0 → 아래 255
         gx = Image.linear_gradient("L").rotate(90).resize((bw, bh))      # 반시계 90° → 왼 0 → 오른 255
-        small = ImageChops.add(gx, gy, scale=2.0)                         # (가로 + 세로) / 2 = 대각선
+        small = gy if vertical else ImageChops.add(gx, gy, scale=2.0)     # (가로 + 세로) / 2 = 대각선
         grad = Image.composite(Image.new("RGBA", (bw, bh), rgb(c2)), Image.new("RGBA", (bw, bh), rgb(c1)), small)
         mask = Image.new("L", (bw, bh), 0)
         from PIL import ImageDraw
@@ -438,6 +451,33 @@ def keep_colors(widget, **opts):
             pass
     widget.bind("<<ThemeChanged>>", again, add="+")
     return widget
+
+
+def segmented(parent, var: tk.StringVar, values, command=None, font_size: int = 10) -> tk.Frame:
+    """[영구임대 | 국민임대]처럼 붙은 단추 중 하나를 고르는 칸. 고른 것은 진한 디자인 색 + 흰 글자."""
+    box = tk.Frame(parent, bg=BORDER, padx=1, pady=1)
+    labels = {}
+
+    def paint(*_):
+        for v, lb in labels.items():
+            on = var.get() == v
+            lb.config(bg=PRIMARY if on else "#ffffff", fg="#ffffff" if on else TEXT,
+                      font=(FONT, font_size, "bold" if on else "normal"))
+
+    def pick(v):
+        if var.get() != v:
+            var.set(v)
+            if command:
+                command()
+        paint()
+    for i, v in enumerate(values):
+        lb = tk.Label(box, text=v, padx=14, pady=4, cursor="hand2")
+        lb.pack(side="left", padx=(1 if i else 0, 0))
+        lb.bind("<Button-1>", lambda _e, v=v: pick(v))
+        labels[v] = lb
+    var.trace_add("write", paint)
+    paint()
+    return box
 
 
 def round_rect(cv: tk.Canvas, x0, y0, x1, y1, r, **kw):

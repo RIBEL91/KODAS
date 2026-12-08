@@ -807,7 +807,11 @@ def insert_body(driver, draft_handle: str, body_html: str, log, subcase: int = 0
         apply_table_fonts(driver, body_html, log)
         if fit_spacing:
             apply_fit_spacing(driver, log, target)
-        elif not CHAR_BREAK_MARK_RE.search(body_html):     # 어절 단위 문단: 빈칸이 벌어진 줄은 다음 줄 낱말을 올린다
+            if "⟦" not in body_html:                          # 링크가 있으면 링크를 넣은 뒤(refit_body)
+                apply_pull_up(driver, log, target, pull=False)  # 빈칸에서 끊겼는데 크게 빈 줄은 긴 낱말을 끌어온다
+        elif not CHAR_BREAK_MARK_RE.search(body_html) and "⟦" not in body_html:
+            # 어절 단위 문단: 빈칸이 벌어진 줄은 다음 줄 낱말을 올린다.
+            # 문서링크 표식(⟦…⟧)이 있으면 링크를 넣은 뒤(refit_body) 한 번만 한다 — 링크 글자로 줄이 다시 바뀌므로
             apply_pull_up(driver, log, target)
     finally:
         driver.switch_to.default_content()
@@ -818,11 +822,63 @@ def insert_body(driver, draft_handle: str, body_html: str, log, subcase: int = 0
 # 줄마다 자간을 1%씩(최대 PULL_MAX_PCT) 줄여 다음 줄 첫 낱말이 윗줄로 올라오면 그대로 두고, 안 올라오면 되돌린다.
 # (사용자가 줄을 드래그해 Shift+Alt+N으로 줄이던 일. 2026-12-07 요청 — '재계약 기준을 초과하여 / 갱신계약을')
 PULL_MAX_PCT = 8
+# 그래도 안 올라오는 줄(다음 낱말이 아주 긴 줄, 예: '조사완료일(2026.12.8.)/(2026.12.18.)')은 글자를 넓히지 않고
+# 그 문단만 '글자 단위 줄나눔'으로 바꿔 긴 낱말의 앞부분을 윗줄로 끌어온다. 그 바람에 다른 낱말이 가운데서 끊기면
+# 자간을 조금(최대 FIT_MAX_PCT) 바꿔 한 줄에 넣고, 그래도 안 되면 문단을 원래대로(어절 단위) 되돌린다. (2026-12-08 요청)
+PULL_PROBE = 5
 CHAR_BREAK_MARK_RE = re.compile(r"【문단:\d+:-?\d+:1:")     # 글자 단위 줄나눔 문단(05번)은 건드리지 않는다
 _JS_PULL_UP = r"""
-var h = window.HwpCtrl, field = arguments[0], maxStep = arguments[1] || 8;
-var out = {pulled: [], errs: []};
+var h = window.HwpCtrl, field = arguments[0], maxStep = arguments[1] || 8, pullOn = arguments[2] !== false;
+var probe = arguments[3] || 5, fitMax = arguments[4] || 10;
+var out = {pulled: [], split: [], diag: [], errs: []};
 var LANG = ['SpacingHangul', 'SpacingLatin', 'SpacingHanja', 'SpacingJapanese', 'SpacingOther', 'SpacingSymbol', 'SpacingUser'];
+function setBreak(p, b) {                      // 문단 줄나눔 [한글(0 어절, 1 글자), 영어·숫자(0 단어, 2 글자)]
+  h.SetPos(0, p, 0);
+  var a = h.CreateAction('ParagraphShape'), s = a.CreateSet(); a.GetDefault(s);
+  s.SetItem('BreakNonLatinWord', b[0]); s.SetItem('BreakLatinWord', b[1]); a.Execute(s);
+  try { h.Run('Cancel'); } catch (e) {}
+}
+function getBreak(p) {
+  h.SetPos(0, p, 0);
+  var a = h.CreateAction('ParagraphShape'), s = a.CreateSet(); a.GetDefault(s);
+  return [Number(s.Item('BreakNonLatinWord')) || 0, Number(s.Item('BreakLatinWord')) || 0];
+}
+function bigGap(p, ls, ns, c) {               // 자간을 probe%만큼 넓혀도 넘치지 않으면 크게 빈 줄
+  var e = ns - 1; while (e > ls && isGap(c[e])) e--;
+  var lineNo = lineOf(p, ls);
+  spacing(p, ls, ns, probe);
+  var big = lineOf(p, e) === lineNo;
+  spacing(p, ls, ns, -probe);
+  return big;
+}
+function fixSplits(p, n, c, ws, we) {          // 긴 낱말(ws~we) 말고 가운데서 끊긴 낱말을 자간으로 맞춘다
+  var skip = {};
+  for (var guard = 0; guard < 40; guard++) {
+    var st = lineStarts(p, n), bad = -1, li = -1;
+    for (var j = 1; j < st.length; j++) {
+      var b = st[j];
+      if (b > ws && b < we) continue;
+      if (!skip[b] && !isGap(c[b - 1]) && !isGap(c[b])) { bad = b; li = j; break; }
+    }
+    if (bad < 0) return true;
+    var ls = st[li - 1], a = bad, z = bad;
+    while (a > ls && !isGap(c[a - 1])) a--;
+    while (z < n && !isGap(c[z])) z++;
+    var lineNo = lineOf(p, ls), done = false;
+    for (var k = 1; k <= fitMax && !done; k++) {
+      spacing(p, ls, z, -k);
+      if (lineOf(p, z - 1) === lineNo) { done = true; break; }
+      spacing(p, ls, z, k);
+      if (a > ls) {
+        spacing(p, ls, a, k);
+        if (lineOf(p, a) !== lineNo && lineOf(p, a - 1) === lineNo) { done = true; break; }
+        spacing(p, ls, a, -k);
+      }
+    }
+    if (!done) return false;
+  }
+  return true;
+}
 function lineOf(p, i) { h.SetPos(0, p, i); var k = h.KeyIndicator(); return k.prnpageno * 10000 + k.line; }
 function chars(p, n) {
   var c = [];
@@ -865,14 +921,43 @@ try {
         tried[ls] = true;
         var ws = ns; while (ws < n && isGap(c[ws])) ws++;
         var we = ws; while (we < n && !isGap(c[we])) we++;
-        if (we <= ws || we >= n) continue;        // 다음 줄이 그 낱말뿐(문단 끝)이면 올리지 않는다
-        var lineNo = lineOf(p, ls), k = 0, ok = false;
-        while (k < maxStep) {
-          spacing(p, ls, ns, -1); k++;
-          if (lineOf(p, we - 1) === lineNo) { ok = true; break; }
+        if (!isGap(c[ns - 1]) && !isGap(c[ns])) continue;    // 낱말 가운데서 끊긴 줄(글자 단위)은 자간 맞춤이 맡는다
+        if (pullOn && we > ws && we < n) {          // 다음 줄이 그 낱말뿐(문단 끝)이면 올리지 않는다
+          var lineNo = lineOf(p, ls), k = 0, ok = false;
+          while (k < maxStep) {
+            spacing(p, ls, ns, -1); k++;
+            if (lineOf(p, we - 1) === lineNo) { ok = true; break; }
+          }
+          if (ok) { out.pulled.push([c.slice(ws, we).join(''), -k]); moved = true; break; }
+          spacing(p, ls, ns, k);                   // 안 올라오면 되돌린다
         }
-        if (ok) { out.pulled.push([c.slice(ws, we).join(''), -k]); moved = true; break; }
-        spacing(p, ls, ns, k);                     // 안 올라오면 되돌린다
+        if (we > ws && bigGap(p, ls, ns, c)) {
+          var word = c.slice(ws, we).join('');
+          // 1) 날짜 묶음 '(2026.12.8.)/(2026.12.18.)': '/' 뒤에 빈칸을 넣어 거기서 줄을 바꾼다(빈칸은 줄 끝이라 안 보임).
+          //    날짜는 끊지 않고 둘째 날짜만 아랫줄로. (2026-12-08 사용자 확인)
+          var sl = -1;
+          for (var q = ws; q < we - 1; q++) if (c[q] === '/' && c[q + 1] === '(') sl = q;
+          if (sl >= 0) {
+            h.SetPos(0, p, sl + 1);
+            var ia = h.CreateAction('InsertText'), is = ia.CreateSet(); ia.GetDefault(is); is.SetItem('Text', ' '); ia.Execute(is);
+            n++; c.splice(sl + 1, 0, ' ');
+            var lineNo = lineOf(p, ls), k = 0;
+            while (lineOf(p, sl) !== lineNo && k < maxStep) { spacing(p, ls, sl + 1, -1); k++; }
+            if (lineOf(p, sl) === lineNo && lineOf(p, sl + 2) !== lineNo) {
+              out.split.push(c.slice(ws, sl + 1).join('') + ' ↵ ' + c.slice(sl + 2, we + 1).join('')); moved = true; break;
+            }
+            if (k) spacing(p, ls, sl + 1, k);
+            h.SelectText(p, sl + 1, p, sl + 2); h.Run('Delete'); try { h.Run('Cancel'); } catch (e) {}
+            n--; c.splice(sl + 1, 1);
+          }
+          // 2) 아니면 문단을 한글만 글자 단위로 바꿔 앞부분을 끌어온다(영어·숫자·날짜는 끊지 않는다)
+          var orig = getBreak(p);
+          setBreak(p, [1, 0]);
+          var up = lineOf(p, ws) === lineOf(p, ls);
+          if (up && fixSplits(p, n, c, ws, we)) { out.split.push(word); moved = true; break; }
+          setBreak(p, orig);                       // 못 끌어오거나 다른 낱말이 끊기면 원래대로
+          out.diag.push(word.slice(0, 12) + (up ? ': 다른 낱말이 끊김' : ': 글자 단위로 바꿔도 안 올라옴') + ' [' + orig + ']');
+        }
       }
       if (!moved) break;
     }
@@ -883,11 +968,29 @@ return JSON.stringify(out);
 """
 
 
-def apply_pull_up(driver, log, field: str) -> None:
-    """빈칸이 벌어진 줄: 자간을 줄여 다음 줄 첫 낱말을 윗줄로 올린다(못 올리면 되돌림)."""
+def refit_body(driver, draft_handle: str, log, subcase: int = 0) -> None:
+    """본문을 옮겨 적고 문서링크까지 넣은 뒤 다시 한 번: 링크 글자(예: '주거복지실-1305(2026.06.01.)')가
+    표식보다 길어 줄이 새로 나뉘면 빈칸이 벌어지므로, 그 줄을 다시 올리거나 넓혀 메운다."""
+    driver.switch_to.window(draft_handle)
+    _enter_hwp_frame(driver)
     try:
-        driver.set_script_timeout(180)
-        res = json.loads(driver.execute_script(_JS_PULL_UP, field, PULL_MAX_PCT) or "{}")
+        fields = probe_hwp(driver)["field_list"]
+        bodies = [f for f in fields if any(h in f for h in BODY_FIELD_HINTS)]
+        if bodies:
+            apply_pull_up(driver, log, bodies[min(subcase, len(bodies) - 1)])
+    except Exception as ex:
+        log(f"⚠️ 문서링크 뒤 빈칸 다시 맞추기를 하지 못했습니다: {str(ex).splitlines()[0][:80]}")
+    finally:
+        driver.switch_to.default_content()
+
+
+def apply_pull_up(driver, log, field: str, pull: bool = True) -> None:
+    """빈칸이 벌어진 줄: 자간을 줄여 다음 줄 첫 낱말을 윗줄로 올리고(못 올리면 되돌림),
+    그래도 크게 비면(다음 낱말이 아주 길면) 그 낱말 앞부분을 끌어온다. pull=False면 끌어오기만(긴 낱말)."""
+    try:
+        driver.set_script_timeout(240)
+        res = json.loads(driver.execute_script(_JS_PULL_UP, field, PULL_MAX_PCT, pull,
+                                               PULL_PROBE, FIT_MAX_PCT) or "{}")
     except Exception as ex:
         res = {"errs": [str(ex).splitlines()[0][:120]]}
     if res.get("errs"):
@@ -897,6 +1000,13 @@ def apply_pull_up(driver, log, field: str) -> None:
     if pulled:
         log(f"✅ 빈칸 줄이기 {len(pulled)}곳(다음 줄 낱말을 윗줄로): "
             + ", ".join(f"'{w}' {p:+d}%" for w, p in pulled))
+    split = res.get("split", [])
+    if split:
+        log(f"✅ 긴 낱말을 나눠 앞부분을 윗줄로 끌어옴 {len(split)}곳: " + ", ".join(f"'{w}'" for w in split))
+    for d in res.get("diag", []):
+        log(f"⚠️ 빈칸이 넓은 줄을 맞추지 못함: '{d}' — 그 줄을 골라 Alt+Shift+N으로 줄여 주세요.")
+    if not pulled and not split and not res.get("diag"):
+        log("  (빈칸이 넓은 줄 없음)")
 
 
 # 자간으로 줄 맞추기: 웹한글은 '글자' 단위로 줄을 나눠 '관리비예 / 치금'처럼 낱말 가운데서 끊는다.
@@ -1616,6 +1726,9 @@ def create_drafts(driver, parts: list[DraftPart], log=print, notify=None, passwo
                            f"'{link.search}' 검색 → '{' + '.join(link.title_has)}'")
                     todo.append(f"{name}문서링크: 본문의 '{link.fallback}'을 선택하고 [문서링크]에서 "
                                 f"{how} 문서 [추가]")
+            if part.doc_links and draft in driver.window_handles:   # 링크 글자가 들어가 줄이 바뀌었으면 다시 맞춘다
+                log("문서링크를 넣은 뒤 빈칸이 넓은 줄을 다시 맞춥니다…")
+                refit_body(driver, draft, log, subcase=i)
         if part.attachments:      # 본문을 넣은 뒤, 이 안이 보이는 동안 오른쪽 '첨부파일'에 올린다
             left = attach_files(driver, draft, part.attachments, log, subcase=i)   # 그 안 탭에, '모든안에 적용?'은 [취소]
             attached = attached or len(left) < len(part.attachments)

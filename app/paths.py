@@ -160,11 +160,21 @@ def template_dir() -> str:
 
 
 MANIFEST = ".기본서식.json"
+# 이름을 바꾼 기본 서식 {옛 이름: 새 이름} — 2026-12-08 영구임대·국민임대로 나눔
+RENAMED = {
+    "08_입주자격심사 결과 및 소명 안내.txt": "08_입주자격심사 결과 및 소명 안내(영구임대).txt",
+    "14_갱신계약 입주자격심사 소명결과.txt": "14_갱신계약 입주자격심사 소명결과(영구임대).txt",
+    "39_입주자격심사 결과(추가세대)(영구임대).txt": "39_입주자격심사 결과 및 소명 안내(추가세대)(영구임대).txt",
+}
 
 
 def _sha(path: str) -> str:
     with open(path, "rb") as f:
         return hashlib.sha1(f.read()).hexdigest()
+
+
+# 뺀 기본 서식: 사용자가 고치지 않은 사본은 지운다(2026-12-08 사용자 요청)
+REMOVED = ("월별19_임대차 계약 갱신 안내.txt", "월별55_갱신세대 계약체결 안내( 갱신).txt")
 
 
 def sync_templates(src: str, dst: str) -> None:
@@ -185,6 +195,28 @@ def sync_templates(src: str, dst: str) -> None:
     if not isinstance(seen, dict):
         seen = {}
     changed = False
+    for old_rel, new_rel in RENAMED.items():          # 이름이 바뀐 기본 서식: 고치지 않은 옛 파일은 지운다(둘이 같이 보이지 않게)
+        od = os.path.join(dst, old_rel)
+        if old_rel in seen and os.path.isfile(os.path.join(src, new_rel)):
+            if os.path.isfile(od) and _sha(od) == seen[old_rel]:
+                try:
+                    os.remove(od)
+                except OSError:
+                    continue
+            if not os.path.isfile(od):
+                del seen[old_rel]
+                changed = True
+    for rel in REMOVED:
+        d = os.path.join(dst, rel)
+        if rel in seen and not os.path.isfile(os.path.join(src, rel)):
+            if os.path.isfile(d) and _sha(d) == seen[rel]:
+                try:
+                    os.remove(d)
+                except OSError:
+                    continue
+            if not os.path.isfile(d):
+                del seen[rel]
+                changed = True
     for base, _dirs, files in os.walk(src):
         for name in files:
             s = os.path.join(base, name)

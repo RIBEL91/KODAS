@@ -97,7 +97,7 @@ def test_hwp_html_uses_para_marks_not_css_margins():
     assert "margin-left" not in html and "text-indent" not in html
     hu = lambda pt: round(pt * 100)  # noqa: E731
     w = dtpl._width_pt
-    assert f"【문단:0:-{hu(dtpl._units('1. ') * 6.5)}】1. 첫째" in html
+    assert f"【문단:0:-{hu(6.5 + 13 * 0.74)}】1. 첫째" in html
     assert f"【문단:1300:-{hu(dtpl._units('가. ') * 6.5)}】가. 둘째" in html
     assert f"【문단:550:-{hu(w('* ', 11) / 2)}】* 미등기" in html      # 표 칸(11pt)
     # 붙임: '붙임' 뒤와 2. 앞에 탭 표식(본문을 넣은 뒤 진짜 탭으로 바꾼다) → 1. 2.가 같은 탭 위치
@@ -110,8 +110,8 @@ def test_hwp_html_uses_para_marks_not_css_margins():
 def test_bundled_templates_all_render():
     items, errors = dtpl.load_all(paths.template_dir())
     assert not errors
-    assert len([t for t in items if t.file_name[:2].isdigit()]) == 29    # 임대 서식(오영철, 36번 중복입주 결과 보고·35번 예비입주자 모집 공고·34번 갱신계약 완료 보고·33번 국민임대 계약체결 안내 포함)
-    assert len([t for t in items if t.file_name.startswith(("월별", "주별"))]) == 64   # 관리업무 서식(ai3)
+    assert len([t for t in items if t.file_name[:2].isdigit()]) == 33    # 임대 서식(오영철, 37·38·39·40번 국민임대 심사결과·소명결과, 36번 중복입주 결과 보고·35번 예비입주자 모집 공고·34번 갱신계약 완료 보고·33번 국민임대 계약체결 안내 포함)
+    assert len([t for t in items if t.file_name.startswith(("월별", "주별"))]) == 62   # 관리업무 서식(ai3, 월별19·55 뺌)
     import complex_info
     sample = {"관리소명": "광주우산3관리소", "단지명": "광주우산3", "단지약칭": "우산3", "공급유형": "영구임대",
               "주거행복지원센터": "광주우산3 주거행복지원센터", "주거복지상담실": "광주우산3주거복지상담실",
@@ -151,7 +151,7 @@ def test_input_fields():
     assert out == "통보일 2026. 10. 25., 다시 2026. 10. 25."
     assert dtpl.fill("{입력:차수}", {}, {}) == "{입력:차수}"            # 비우면 빈칸 표시가 남는다
     t08 = next(x for x in dtpl.load_all(paths.template_dir())[0] if x.file_name.startswith("08_"))
-    assert t08.internal and t08.input_fields() == ["차수", "조사완료일", "자격검색요청일"]
+    assert t08.internal and t08.input_fields() == ["차수", "수급자 조사완료일", "비수급자 조사완료일", "자격검색요청일"]
     assert t08.uses("문서링크")
     t14 = next(x for x in dtpl.load_all(paths.template_dir())[0] if x.file_name.startswith("14_"))
     assert t14.input_fields() == ["차수"]
@@ -167,11 +167,11 @@ def test_options_header_and_folder(tmp_path):
     folder = paths.template_dir()
     t08 = next(x for x in dtpl.load_all(folder)[0] if x.file_name.startswith("08_"))
     opts, errors = dtpl.load_all(os.path.join(folder, dtpl.OPTION_DIR))
-    assert not errors and len(t08.options) == 5 and len(opts) == 10
+    assert not errors and len(t08.options) == 5 and len(opts) == 11
     t32 = next(x for x in dtpl.load_all(folder)[0] if x.file_name.startswith("32_"))
     t36 = next(x for x in dtpl.load_all(folder)[0] if x.file_name.startswith("36_"))
     t14 = next(x for x in dtpl.load_all(folder)[0] if x.file_name.startswith("14_"))   # 해지 통보(2안)
-    assert sorted(t08.options + t32.options + t36.options + t14.options) == [x.file_name for x in opts]   # 모든 선택안이 쓰인다
+    assert sorted(t08.options + t32.options + t36.options + t14.options) == [x.file_name for x in opts if not x.file_name.startswith("11_")]   # 모든 선택안이 쓰인다(11 = 소명결과 [상속주택 처분유예 안내] 단추)
     assert t32.none_label == "소명대상 없음" and t08.none_label == "소명대상 없음"
     assert dtpl.parse(dtpl.dump(t32), t32.path).none_label == "소명대상 없음"
     assert dtpl.add_title_note("주택소유 심사 결과(26년 10월 입주자정기, 40차)", "소명대상 없음") == \
@@ -189,11 +189,11 @@ def test_cycle_header(tmp_path):
     assert dtpl.parse("제목: 가\n---\n본문").cycle == "수시"
     items, _ = dtpl.load_all(paths.template_dir())
     monthly = {x.file_name[:2]: x for x in items if x.cycle == "매월" and x.file_name[:2].isdigit()}
-    assert sorted(monthly) == ["05", "06", "07", "08", "14", "15", "16", "18", "24", "25", "26", "31", "32", "34"]
+    assert sorted(monthly) == ["05", "06", "07", "08", "14", "15", "16", "18", "24", "25", "26", "31", "32", "34", "37", "38", "39", "40"]
     bundles = {}
     for no, x in sorted(monthly.items(), key=lambda it: it[1].sort_key):
         bundles.setdefault(x.bundle, []).append(no)
-    assert bundles == {"갱신계약": ["05", "06", "08", "14", "16", "34", "18", "24", "26", "25"], "주택소유 정기": ["31", "32"],
+    assert bundles == {"갱신계약": ["05", "08", "14", "39", "06", "37", "38", "40", "16", "34", "18", "24", "26", "25"], "주택소유 정기": ["31", "32"],
                        "임대조건 신고": ["15"], "예비입주자 순위안내": ["07"]}
     assert dtpl.parse(dtpl.dump(monthly["31"])).bundle == "주택소유 정기"
     others = {}
@@ -325,8 +325,12 @@ def test_duplicate_occupancy_quarter():
 def test_record_token():
     """{기록:총계=0}: 자격검증 기록 값이 있으면 그 값, 없으면 = 뒤 값."""
     assert dtpl.fill("| {기록:총계=0} | {기록:세대주=0} |", {"기록:총계": "69"}, {}) == "| 69 | 0 |"
-    t = next(x for x in dtpl.load_all(paths.template_dir())[0] if x.file_name.startswith("08_"))
+    t = next(x for x in dtpl.load_all(paths.template_dir())[0] if x.file_name.startswith("37_"))
     assert "{기록:총계=0}" in t.body and dtpl.RECORD_PREFIX in t._all_text()
+    t08 = next(x for x in dtpl.load_all(paths.template_dir())[0] if x.file_name.startswith("08_"))   # 영구임대: 수급·일반
+    assert "{기록:수급_총계=0}" in t08.body and "{기록:일반_소명_소득=0}" in t08.body
+    html = dtpl.to_html(dtpl.fill(t08.body, {}, {}))
+    assert html.count("<tr") == 4 + 8 and "행복e음" in html
 
 
 def test_important_dates_red():
@@ -376,12 +380,12 @@ def test_picker_numbers_match_write_title():
     nos = landing.display_numbers(items)
     by = {t.file_name: landing.numbered_label(nos[i], t) for i, t in items}
     assert by["05_갱신계약 사전서류 제출 안내(영구임대)"] == "01. 갱신계약 사전서류 제출 안내(영구임대)"
-    assert by["34_갱신계약 완료 보고"] == "06. 갱신계약 완료 보고"
-    assert by["18_갱신계약 체결 촉구안내"] == "07. 갱신계약 체결 촉구안내"
+    assert by["34_갱신계약 완료 보고"] == "10. 갱신계약 완료 보고"
+    assert by["18_갱신계약 체결 촉구안내"] == "11. 갱신계약 체결 촉구안내"
 
 
 def test_explain_notices_hidden_on_08():
-    t = dtpl.load(os.path.join(os.path.dirname(__file__), "..", "서식", "08_입주자격심사 결과 및 소명 안내.txt"))
+    t = dtpl.load(os.path.join(os.path.dirname(__file__), "..", "서식", "08_입주자격심사 결과 및 소명 안내(영구임대).txt"))
     assert t.options_hidden and t.options          # 선택안은 그대로 두고 화면에서만 가린다
     assert dtpl.parse(dtpl.dump(t), t.path).options_hidden
 
@@ -426,9 +430,9 @@ def test_layout_directives():
     import doc_template as d
     body = "[줄간격:130]\n[표줄간격:115]\n[줄나눔:글자]\n[정렬:양쪽]\n1. 가나다\n| 머리 | 칸 |\n| 가 | 아주 긴 칸 글자는 왼쪽으로 정렬되는 칸이 되도록 충분히 길게 씁니다 |"
     hh = d.to_html(body, hwp=True)
-    assert "[줄간격" not in hh and "【문단:0:-1950:1:130】" in hh and ":1:115】" in hh
+    assert "[줄간격" not in hh and "【문단:0:-1612:1:130】" in hh and ":1:115】" in hh
     assert "line-height:130%" in d.to_html(body) and "[줄간격" not in d.to_preview_text(body)
-    assert "【문단:0:-1950】" in d.to_html("1. 가나다", hwp=True)      # 지시 없는 서식은 예전 그대로
+    assert "【문단:0:-1612】" in d.to_html("1. 가나다", hwp=True)      # 13pt "1. " = 16.1pt(번호 뒤 글자에 둘째 줄)
 
 
 def test_webhangul_safe_text():
@@ -446,3 +450,15 @@ def test_forced_line_break():
     h = d.to_html("가 나 [줄바꿈]다[/자간] [줄바꿈][굵게]라[/굵게]", hwp=True)
     assert "나<br>다" in h and "</span><br><b" in h and "[줄바꿈]" not in h
     assert d.to_preview_text("가 나 [줄바꿈]다") == "가 나 다"
+
+
+def test_removed_templates_cleaned(tmp_path):
+    """뺀 기본 서식(paths.REMOVED): 고치지 않은 사본은 지우고, 고친 사본은 남긴다."""
+    import json, paths
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir(); dst.mkdir()
+    a, b = paths.REMOVED
+    (dst / a).write_text("x", encoding="utf-8"); (dst / b).write_text("고침", encoding="utf-8")
+    (dst / paths.MANIFEST).write_text(json.dumps({a: paths._sha(str(dst / a)), b: "다른값"}), encoding="utf-8")
+    paths.sync_templates(str(src), str(dst))
+    assert not (dst / a).exists() and (dst / b).exists()
