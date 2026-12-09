@@ -242,3 +242,15 @@ def test_pair_rows_shares_round():
     rows = vl.pair_rows([{"입주자격검색": "26-12월", vl.GRADE: "수급자", "차수": ""},
                          {"입주자격검색": "26-12월", vl.GRADE: "비수급자", "차수": 45}])
     assert [r["차수"] for r in rows] == [45, 45] and "차수" in vl.SHARED
+
+
+def test_export_xlsx_permanent(tmp_path, monkeypatch):
+    """영구임대 기록(수급자/비수급자 'fixed' 칸)도 [엑셀로 받기]가 된다 — 예전엔 칸 너비 표에 없어 'fixed' 오류."""
+    import paths
+    from openpyxl import load_workbook
+    monkeypatch.setattr(vl, "store_path", lambda kind="": str(tmp_path / "기록.json"))
+    monkeypatch.setattr(paths, "sub_dir", lambda *a: str(tmp_path))
+    kind = vl.PERM
+    out = tmp_path / "영구.xlsx"
+    assert vl.store_export_xlsx(str(out), kind) >= 0
+    assert load_workbook(out).sheetnames

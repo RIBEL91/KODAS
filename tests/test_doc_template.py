@@ -154,7 +154,7 @@ def test_input_fields():
     assert t08.internal and t08.input_fields() == ["차수", "수급자 조사완료일", "비수급자 조사완료일", "자격검색요청일"]
     assert t08.uses("문서링크")
     t14 = next(x for x in dtpl.load_all(paths.template_dir())[0] if x.file_name.startswith("14_"))
-    assert t14.input_fields() == ["차수"]
+    assert t14.input_fields() == ["차수", "소명안내 문서번호"]
     assert t14.uses("심사결과링크") and not t14.uses("소명안내링크")
 
 
@@ -193,7 +193,7 @@ def test_cycle_header(tmp_path):
     bundles = {}
     for no, x in sorted(monthly.items(), key=lambda it: it[1].sort_key):
         bundles.setdefault(x.bundle, []).append(no)
-    assert bundles == {"갱신계약": ["05", "08", "14", "39", "06", "37", "38", "40", "16", "34", "18", "24", "26", "25"], "주택소유 정기": ["31", "32"],
+    assert bundles == {"갱신계약": ["05", "08", "39", "14", "06", "37", "38", "40", "16", "34", "18", "24", "26", "25"], "주택소유 정기": ["31", "32"],
                        "임대조건 신고": ["15"], "예비입주자 순위안내": ["07"]}
     assert dtpl.parse(dtpl.dump(monthly["31"])).bundle == "주택소유 정기"
     others = {}
@@ -330,7 +330,7 @@ def test_record_token():
     t08 = next(x for x in dtpl.load_all(paths.template_dir())[0] if x.file_name.startswith("08_"))   # 영구임대: 수급·일반
     assert "{기록:수급_총계=0}" in t08.body and "{기록:일반_소명_소득=0}" in t08.body
     html = dtpl.to_html(dtpl.fill(t08.body, {}, {}))
-    assert html.count("<tr") == 4 + 8 and "행복e음" in html
+    assert html.count("<tr") == 4 + 8 and "행복 e음" in html
 
 
 def test_important_dates_red():
@@ -384,10 +384,14 @@ def test_picker_numbers_match_write_title():
     assert by["18_갱신계약 체결 촉구안내"] == "11. 갱신계약 체결 촉구안내"
 
 
-def test_explain_notices_hidden_on_08():
-    t = dtpl.load(os.path.join(os.path.dirname(__file__), "..", "서식", "08_입주자격심사 결과 및 소명 안내(영구임대).txt"))
-    assert t.options_hidden and t.options          # 선택안은 그대로 두고 화면에서만 가린다
-    assert dtpl.parse(dtpl.dump(t), t.path).options_hidden
+def test_explain_notices_shown_on_08_37():
+    """입주자격심사 결과(영구·국민)는 소명 안내문을 2안부터 함께 쓴다(가림 해제, 2026-12-08)."""
+    base = os.path.join(os.path.dirname(__file__), "..", "서식")
+    for n in ("08_입주자격심사 결과 및 소명 안내(영구임대).txt", "37_입주자격심사 결과 및 소명 안내(국민임대).txt"):
+        t = dtpl.load(os.path.join(base, n))
+        assert t.options and not t.options_hidden
+    t = dtpl.load(os.path.join(base, "40_입주자격심사 결과 및 소명 안내(추가세대)(국민임대).txt"))
+    assert t.options_hidden and dtpl.parse(dtpl.dump(t), t.path).options_hidden
 
 
 def test_decoration_markup():
@@ -406,11 +410,30 @@ def test_decoration_markup():
 
 
 def test_template05_is_original_notice_form():
+    """05 = 26.10월 안내문 서식 샘플 06 그대로(한글파일 본문)."""
     import doc_template as d
     t = d.load(os.path.join(os.path.dirname(__file__), "..", "서식", "05_갱신계약 사전서류 제출 안내(영구임대).txt"))
     names = [n for n, _ in t.date_fields()]
-    assert {"대상자확정월", "체결안내월", "만료일", "안내문시행일", "제출기한"} <= set(names)
-    assert "갱신계약 체결절차 안내" in t.body and "제출장소" in t.body
+    assert {"만료일", "안내문시행일", "제출기한"} <= set(names)
+    assert "제출장소" in t.body and t.hangul_html
+
+
+def test_hangul_body_fill():
+    """한글파일 본문: HTML과 한글 원본 데이터(JSON) 양쪽 칸을 채우고, 값은 각각 맞게 이스케이프."""
+    import json
+    import doc_template as d
+    raw = ('<html><head><style>p.0 {a:b;}</style></head><body><p>{이름} 귀하 {날짜:만료일|일}</p>'
+           '<!--[data-hwpjson]{"ro": {"t": "{이름} 귀하 {날짜:만료일|일}"}}--></body></html>')
+    import datetime as dt
+    out = d.fill_hangul(raw, {"이름": 'A<"B'}, {"만료일": dt.date(2026, 12, 31)})
+    assert d.is_hangul(out) and "p.0 {a:b;}" in out
+    assert ">A&lt;" in out and "귀하 2026" in out
+    js = out[out.index("[data-hwpjson]") + 14:out.index("-->", out.index("[data-hwpjson]"))]
+    assert json.loads(js)["ro"]["t"].startswith('A<"B 귀하 2026')
+    assert d.hangul_replace(out, "2026. 12. 31.", "⟦링크⟧").count("⟦링크⟧") == 2
+    t = d.load(os.path.join(os.path.dirname(__file__), "..", "서식", "08_입주자격심사 결과 및 소명 안내(영구임대).txt"))
+    assert t.hangul_html.endswith(os.path.join("한글본문", "08_입주자격심사 결과 및 소명 안내(영구임대).html"))
+    assert d.hangul_path(os.path.join("x", "없는.txt")) == ""
 
 
 def test_size_markup():
@@ -462,3 +485,30 @@ def test_removed_templates_cleaned(tmp_path):
     (dst / paths.MANIFEST).write_text(json.dumps({a: paths._sha(str(dst / a)), b: "다른값"}), encoding="utf-8")
     paths.sync_templates(str(src), str(dst))
     assert not (dst / a).exists() and (dst / b).exists()
+
+
+def test_uploaded_templates_go_to_others():
+    """나의 공문 업로드 서식은 주기와 상관없이 오른쪽 '기타 공문'의 '나의 업로드 공문' 묶음(예전 이름도)."""
+    import landing
+    for old in ("PDF로 넣은 서식", "나의 업로드 공문"):
+        t = dtpl.parse(f"제목: 가\n주기: 매월\n묶음: {old}\n---\n본문", "x.txt")
+        assert t.bundle == "나의 업로드 공문" and landing.side(t) == "수시"
+
+
+def test_hangul_attach_block_layout():
+    """붙임: 왼쪽 끝 + 두 칸, 둘째 줄부터 탭, 끝 앞 두 칸, 문서수령증 빼고 번호 다시."""
+    p = '<p class="0"><span>{}</span></p>'
+    body = ("<body>" + p.format("  붙임  ") .replace("</span>", "</span><span>1. 안내문 1부.</span>")
+            + p.format("      2. 문서수령증 각 1부.") + p.format("      3. 내역 1부.  끝.") + "</body>")
+    out = dtpl.fix_attach_block(body)
+    texts = [dtpl._p_text(m.group(0)) for m in dtpl._P_RE.finditer(out)]
+    assert texts == ["붙임\xa0\xa01. 안내문 1부.", dtpl.TAB_MARK + "2. 내역 1부.\xa0\xa0끝."]
+    one = dtpl.fix_attach_block("<body>" + p.format("붙임 1. 통보서 1부.") + p.format("   2. 문서수령증 1부. 끝.") + "</body>")
+    assert [dtpl._p_text(m.group(0)) for m in dtpl._P_RE.finditer(one)] == ["붙임\xa0\xa0통보서 1부.\xa0\xa0끝."]
+    assert "붙임과 같이" in dtpl.fix_attach_block("<body>" + p.format("붙임과 같이 안내") + "</body>")
+
+
+def test_hangul_item_two_spaces():
+    out = dtpl.fix_item_space('<p><span>가. 제출서류: A</span></p><p><span>  나.제출장소</span></p><p>가나다</p>')
+    texts = [dtpl._p_text(m.group(0)) for m in dtpl._P_RE.finditer(out)]
+    assert texts == ["\xa0\xa0가.\xa0제출서류: A", "\xa0\xa0나.\xa0제출장소", "가나다"]

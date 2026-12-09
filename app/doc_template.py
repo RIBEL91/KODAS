@@ -46,7 +46,7 @@
 - {소명안내링크}                       : 같은 갱신월의 '소명 안내' 문서를 넣는 자리
 - {중복입주링크}                       : {선택:분기=1|2|3|4}로 고른 분기의 '중복입주 검색결과 통보' 문서를 넣는 자리
 꾸밈(원본 공문 모양 그대로 옮길 때)
-- [굵게]…[/굵게]  [밑줄]…[/밑줄]  [빨강]…[/빨강]  : 글자 꾸밈(겹쳐 써도 된다)
+- [굵게]…[/굵게]  [밑줄]…[/밑줄]  [빨강]…[/빨강]  [형광]…[/형광] : 글자 꾸밈(겹쳐 써도 된다)
 - 표 칸 맨 앞 [배경:#FFF2CC]                      : 칸 배경색, [선없음] : 칸 테두리 없음(절차표 화살표 칸)
 - 본문에 [빨강]을 직접 쓴 서식은 중요한 날짜를 저절로 빨갛게 하지 않는다(원본 그대로)
 표
@@ -178,6 +178,8 @@ def fmt_date(d: dt.date, style: str = "") -> str:
         "분기만": f"{(d.month - 1) // 3 + 1}분기",
         "짧은일": f"'{yy}. {d.month}. {d.day}.",          # '26. 12. 7.
         "짧은붙은일": f"'{yy}.{d.month}.{d.day}.",         # '26.12.7.
+        "붙은일": f"{d.year}.{d.month:02d}.{d.day:02d}.",      # 2026.12.07. (임대운영 안내문 서식 표의 0000.00.00.)
+        "짧은점일": f"’{yy}.{d.month:02d}.{d.day:02d}.",
         "월일점": f"{d.month}.{d.day}.",                   # 12.24.
         "일긴요일": f"{d.year}년 {d.month}월 {d.day}일({wd}요일)",
     }
@@ -189,7 +191,7 @@ def fmt_date(d: dt.date, style: str = "") -> str:
 DATE_STYLES = ("요일", "일", "월", "월만", "년월", "년", "분기", "점", "점요일",
                "공문", "공문요일", "일자", "일요일", "월일", "월일요일",
                "년월점", "점월", "짧은월", "짧은년", "짧은년월", "분기만", "표점",
-               "짧은일", "짧은붙은일", "월일점", "일긴요일")
+               "짧은일", "짧은붙은일", "월일점", "일긴요일", "붙은일", "짧은점일")
 # 날짜 칸이 달만 고르는 칸이 되는 형식. 월·월만·년월은 칸 이름이 '…월'일 때만(임대 서식 그대로),
 # 아래 형식은 이름과 상관없이 달만 고른다(관리업무 서식).
 MONTH_STYLES = ("년월점", "점월", "짧은월", "짧은년", "짧은년월", "분기만")
@@ -341,6 +343,7 @@ class Template:
     extras: list = field(default_factory=list)   # 본문에 안 나오고 계산에만 쓰는 입력칸(머리말 '입력:')
     carry: list = field(default_factory=list)    # 작성 후 다음 기본값으로 넘길 값 [(받을 칸, 줄 칸)]
     external_receiver: bool = False   # 머리말 '수신자찾기: 외부유통문서' — 수신자를 외부유통문서에서 검색해 넣는다
+    multi_receiver: bool = False   # 머리말 '수신자행추가: 예' — 동·호 칸 대신 [행추가]로 수신자 2, 3 …을 더 넣는다
     name_after: str = ""    # 머리말 '이름칸뒤: 회신기한' — 받는 분 이름 칸을 이 칸 바로 아래에 둔다
     front: list = field(default_factory=list)    # 머리말 '앞칸: 계약자' — 이 입력칸을 받는 분 이름 칸 위에 둔다
     masks: list = field(default_factory=list)    # 머리말 '가림: 이름, 양도인' — 공문에 넣을 때 이름 가운데를 가린다(오영철 → 오ㅇ철)
@@ -420,6 +423,317 @@ class Template:
     def internal(self) -> bool:
         return self.receiver.strip() in ("", INTERNAL)
 
+    @property
+    def hangul_html(self) -> str:
+        """'임대운영 관련 안내문 서식' 한글파일에서 그대로 복사한 본문(서식\\한글본문\\…html). 없으면 ''."""
+        return hangul_path(self.path)
+
+
+# ---------------- 한글파일 그대로 넣는 본문 ----------------
+# 한글에서 본문을 복사하면 클립보드 HTML 안에 한글 원본 데이터(<!--[data-hwpjson]…-->)가 함께 들어간다.
+# 웹한글은 이것으로 문단·표·글자 모양을 원본 그대로 살린다(사용자가 복사·붙여넣기 해 보니 깔끔했다, 2026-12-08).
+# 서식\한글본문\<서식 이름>.html에 그 HTML을 두고, 칸({날짜:…} 등)은 HTML과 원본 데이터 양쪽에서 채운다.
+HANGUL_DIR = "한글본문"
+HANGUL_MARK = "<!--KODAS-HANGUL-->"
+_HWPJSON = "<!--[data-hwpjson]"
+_SPLIT_TOKEN_RE = re.compile(r"\{(?:[^{}<>]|<[^<>]*>)*?\}")
+_TAG_IN_TOKEN_RE = re.compile(r"<[^<>]*>")
+
+
+def hangul_path(tpl_path: str) -> str:
+    """서식 파일(…\\서식\\1안\\x.txt) → …\\서식\\한글본문\\1안\\x.html (있을 때만)."""
+    if not tpl_path:
+        return ""
+    d = os.path.dirname(os.path.abspath(tpl_path))
+    rel = [os.path.splitext(os.path.basename(tpl_path))[0]]
+    while d and os.path.basename(d) != "서식":
+        rel.insert(0, os.path.basename(d))
+        parent = os.path.dirname(d)
+        if parent == d:
+            return ""
+        d = parent
+    p = os.path.join(d, HANGUL_DIR, *rel) + ".html"
+    return p if os.path.isfile(p) else ""
+
+
+def is_hangul(body_html: str) -> bool:
+    return body_html.startswith(HANGUL_MARK)
+
+
+def _hangul_parts(raw: str) -> tuple[str, str, str]:
+    """(HTML 앞부분, 한글 원본 데이터 JSON, 뒷부분)."""
+    i = raw.find(_HWPJSON)
+    if i < 0:
+        return raw, "", ""
+    a = i + len(_HWPJSON)
+    b = raw.find("-->", a)
+    return raw[:a], raw[a:b], raw[b:]
+
+
+def _escaped_values(values: dict, esc) -> dict:
+    return {k: esc(v) if isinstance(v, str) else v for k, v in values.items()}
+
+
+_P_RE = re.compile(r"<p\b[^>]*>.*?</p>", re.S | re.I)
+_ATTACH_HEAD_RE = re.compile(r"^\s*붙임(?![과을의이에은])")
+_ITEM_NO_RE = re.compile(r"^\d+\.\s*")
+_WS = " \t\xa0\u3000"
+
+
+def _p_text(p_html: str) -> str:
+    import html as _html
+    t = re.sub(r"<!\[if[^>]*>.*?<!\[endif\]>", "", p_html, flags=re.S)
+    return _html.unescape(re.sub(r"<[^>]*>", "", t))
+
+
+class _PChars:
+    """문단 HTML의 글자(태그 밖)를 한 글자씩 다루고, 고친 뒤 태그는 그대로 두고 다시 짓는다."""
+
+    def __init__(self, p_html: str):
+        import html as _html
+        self.parts = re.split(r"(<!\[if[^>]*>.*?<!\[endif\]>|<[^>]*>)", p_html, flags=re.S)
+        self.chars = []                    # [글자, 조각 번호]
+        for i, part in enumerate(self.parts):
+            if i % 2 == 0 and part:
+                self.chars += [[c, i] for c in _html.unescape(part)]
+
+    @property
+    def text(self) -> str:
+        return "".join(c for c, _ in self.chars)
+
+    def owner(self, k: int) -> int:
+        if self.chars:
+            return self.chars[min(max(k, 0), len(self.chars) - 1)][1]
+        return next((i for i in range(0, len(self.parts), 2) if i > 0), 0)
+
+    def delete(self, a: int, b: int) -> None:
+        del self.chars[a:b]
+
+    def insert(self, k: int, s: str, like: int | None = None) -> None:
+        o = self.owner(k if like is None else like)
+        self.chars[k:k] = [[c, o] for c in s]
+
+    def html(self) -> str:
+        import html as _html
+        out = list(self.parts)
+        for i in range(0, len(out), 2):
+            out[i] = ""
+        for c, i in self.chars:
+            out[i] += c
+        for i in range(0, len(out), 2):
+            out[i] = _html.escape(out[i], quote=False).replace(" ", "&nbsp;")
+        return "".join(out)
+
+
+def fix_attach_block(body: str, tab: str | None = None) -> str:
+    """한글 본문의 붙임 줄을 공문서 모양으로 맞춘다(사용자 요청 2026-12-08).
+    붙임은 왼쪽 끝 + 두 칸, 둘째 줄부터 탭(1. 아래에 맞춤), 마지막 줄 끝에 두 칸 + '끝.',
+    하나뿐이면 번호 없이 '붙임  ○○ 1부.  끝.', 문서수령증은 뺀다."""
+    tab = TAB_MARK if tab is None else tab
+    ps = list(_P_RE.finditer(body))
+    out, pos, k = [], 0, 0
+    while k < len(ps):
+        m = ps[k]
+        if not _ATTACH_HEAD_RE.match(_p_text(m.group(0))) or not _p_text(m.group(0)).strip()[2:].strip():
+            k += 1
+            continue
+        block = [m]
+        if "끝." not in _p_text(m.group(0)):
+            j = k + 1
+            while j < len(ps) and body[block[-1].end():ps[j].start()].strip() == "":
+                t = _p_text(ps[j].group(0))
+                if not t.strip() or _ATTACH_HEAD_RE.match(t):
+                    break
+                if not (t[:1] in _WS or _ITEM_NO_RE.match(t)) and t.strip() != "끝.":
+                    break
+                block.append(ps[j])
+                j += 1
+                if "끝." in t:
+                    break
+        keep = [b for i, b in enumerate(block) if i == 0 or "문서수령증" not in _p_text(b.group(0))]
+        n = len(keep)
+        new = []
+        for i, b in enumerate(keep):
+            pc = _PChars(b.group(0))
+            t = pc.text
+            e = t.rfind("끝.")                       # 끝.과 그 앞 빈칸을 지우고 마지막 줄에 다시 붙인다
+            if e >= 0:
+                s0 = e
+                while s0 > 0 and t[s0 - 1] in _WS:
+                    s0 -= 1
+                pc.delete(s0, e + 2)
+            t = pc.text
+            r = len(t)
+            while r > 0 and t[r - 1] in _WS:
+                r -= 1
+            pc.delete(r, len(t))
+            t = pc.text
+            l = 0
+            while l < len(t) and t[l] in _WS:
+                l += 1
+            pc.delete(0, l)
+            start = 0
+            if i == 0:                               # '붙임' 뒤 빈칸 → 두 칸
+                t = pc.text
+                q = 2
+                while q < len(t) and t[q] in _WS:
+                    q += 1
+                pc.delete(2, q)
+                pc.insert(2, "  ", like=1)
+                start = 4
+            t = pc.text
+            mno = _ITEM_NO_RE.match(t[start:])
+            if mno:
+                pc.delete(start, start + mno.end())
+            if n > 1:
+                pc.insert(start, f"{i + 1}. ", like=start)
+            if i > 0:
+                pc.insert(0, tab, like=0)
+            if i == n - 1:
+                pc.insert(len(pc.text), "  끝.", like=len(pc.text) - 1)
+            h_ = pc.html()
+            h_ = re.sub(r"(margin-left|text-indent)\s*:\s*-?[\d.]+\w*;?", "", h_[:h_.find(">") + 1]) + h_[h_.find(">") + 1:]
+            new.append(h_)
+        out.append(body[pos:block[0].start()])
+        out.append("".join(new))
+        pos = block[-1].end()
+        k = ps.index(block[-1]) + 1
+    out.append(body[pos:])
+    return "".join(out)
+
+
+_ITEM_HEAD_RE = re.compile(r"^([ \t\xa0　]*)([가-하]\.)([ \t\xa0　]*)(?=\S)")
+
+
+def fix_item_space(body: str) -> str:
+    """'가. 나. 다.' 항목은 앞 두 칸·뒤 한 칸: '  가. 제출서류'(사용자 요청 2026-12-09)."""
+    def one(m):
+        pc = _PChars(m.group(0))
+        mm = _ITEM_HEAD_RE.match(pc.text)
+        if not mm or (mm.group(1) == "\xa0\xa0" and mm.group(3) == "\xa0"):
+            return m.group(0)
+        a = mm.end(2)
+        pc.delete(a, mm.end(3))
+        pc.insert(a, "\xa0", like=a - 1)
+        pc.delete(0, mm.end(1))                      # 앞은 두 칸: '  가. 제출서류'
+        pc.insert(0, "\xa0\xa0", like=0)
+        return pc.html()
+    body = _P_RE.sub(one, body)
+    return _P_RE.sub(_num_item_lead, body)
+
+
+_NUM_ITEM_RE = re.compile(r"^([ \t\xa0\u3000]*)(\d{1,2}\))(?=[ \t\xa0]*\S)")
+
+
+def _num_item_lead(m):
+    """'1) 2)' 항목은 앞에 네 칸: '    1) 최종월 …'(사용자 요청 2026-12-09)."""
+    pc = _PChars(m.group(0))
+    mm = _NUM_ITEM_RE.match(pc.text)
+    if not mm or mm.group(1) == "\xa0" * 4:
+        return m.group(0)
+    pc.delete(0, mm.end(1))
+    pc.insert(0, "\xa0" * 4, like=0)
+    return pc.html()
+
+
+_LEAD_SPACE_RE = re.compile(r"(</(?:span|a)>\s*(?:<a\b[^>]*>\s*)?(?:<span\b[^>]*>)+)( +)")
+HANGUL_FONT = "굴림체"
+_FONT_DECL_RE = re.compile(r"(?:mso-[a-z-]*-)?font-family\s*:\s*[^;\"]*;?", re.I)
+_STYLED_TAG_RE = re.compile(r"<(span|p|td)\b([^>]*)>", re.I)
+
+
+def unify_font(body: str, font: str = HANGUL_FONT) -> str:
+    """본문 글씨체를 모두 굴림체로(사용자 요청 2026-12-08). 한글 원본은 영문·숫자 조각에
+    글꼴이 빠져 웹한글 기본 글꼴로 나오므로, 글자 칸(span·p·td)마다 굴림체를 준다."""
+    def one(m):
+        tag, attrs = m.group(1), m.group(2)
+        decl = f"font-family:{font};mso-fareast-font-family:{font};mso-ascii-font-family:{font};"
+        sm = re.search(r'style="([^"]*)"', attrs)
+        if sm:
+            st = _FONT_DECL_RE.sub("", sm.group(1))
+            attrs = attrs[:sm.start()] + f'style="{decl}{st}"' + attrs[sm.end():]
+        else:
+            attrs += f' style="{decl}"'
+        return f"<{tag}{attrs}>"
+    return _STYLED_TAG_RE.sub(one, body)
+
+
+def table_font_sizes(raw: str) -> list:
+    """한글 본문 HTML의 맨 위 표마다 가장 많이 쓴 글자 크기(pt). 안쪽 표는 바깥 표에 넣어 센다.
+    기안 창(웹한글)에서 고쳐 저장한 본문(한글 원본 데이터 없음)은 글자 크기가 그대로 들어가므로 []
+    — 칸마다 다른 크기(예: '(미제출 포함)' 7pt)를 지킨다."""
+    import collections
+    if _HWPJSON not in raw:
+        return []
+    i = raw.find("<body")
+    j = raw.find(_HWPJSON)
+    body = raw[i if i >= 0 else 0:j if j >= 0 else len(raw)]
+    out, depth, start = [], 0, 0
+    for m in re.finditer(r"<(/?)table\b", body, re.I):
+        if not m.group(1):
+            if depth == 0:
+                start = m.start()
+            depth += 1
+        elif depth:
+            depth -= 1
+            if depth == 0:
+                seg = body[start:m.end()]
+                c = collections.Counter(re.findall(r"font-size:\s*([\d.]+)pt", seg))
+                out.append(float(c.most_common(1)[0][0]) if c else 0)
+    return out
+
+
+def unify_font_json(js: str, font: str = HANGUL_FONT) -> str:
+    """한글 원본 데이터(JSON)의 글자 모양 글꼴(f1~f7: 한글·영문·한자·일어·외국어·기호·사용자)을 모두 굴림체로.
+    웹한글은 이 데이터로 글꼴을 그린다(칸을 채운 자리가 맑은 고딕으로 나오던 것)."""
+    import json as _json
+    try:
+        data = _json.loads(js)
+    except ValueError:
+        return js
+    for cp in (data.get("cp") or {}).values():
+        for k in range(1, 8):
+            if f"f{k}" in cp:
+                cp[f"f{k}"] = font
+                cp[f"t{k}"] = 1
+    return _json.dumps(data, ensure_ascii=False)
+
+
+def fill_hangul(raw: str, values: dict, dates: dict, extras: list | None = None) -> str:
+    """한글 본문 HTML의 칸을 채운다. HTML 쪽은 HTML 이스케이프, 원본 데이터(JSON) 쪽은 JSON 문자열로."""
+    import html as _html
+    import json as _json
+    head, js, tail = _hangul_parts(raw)
+    i = head.find("<body")
+    pre, body = (head[:i], head[i:]) if i >= 0 else ("", head)
+    # 한글은 글자 모양이 바뀌는 곳마다 span을 나눠 '{', '단지명', '}'처럼 칸 하나가 조각나기도 한다.
+    # 칸 안의 태그는 칸 뒤로 옮겨(지우지 않으므로 짝은 그대로) 칸을 한 덩어리로 만든다.
+    body = _SPLIT_TOKEN_RE.sub(
+        lambda m: _TAG_IN_TOKEN_RE.sub("", m.group(0)) + "".join(_TAG_IN_TOKEN_RE.findall(m.group(0))), body)
+    if not js:      # 기안 창에서 고쳐 저장한 본문: 글자 조각 맨 앞 빈칸이 넣을 때 사라져('결과를다음과') 고정 빈칸으로
+        body = _LEAD_SPACE_RE.sub(lambda m: m.group(1) + "&nbsp;" * len(m.group(2)), body)
+    body = fix_attach_block(body)
+    body = fix_item_space(body)
+    body = unify_font(body)
+    hv = _escaped_values(values, lambda v: _html.escape(v, quote=False))
+    jv = _escaped_values(values, lambda v: _json.dumps(v, ensure_ascii=False)[1:-1])
+    out = pre + fill(body, hv, dates, extras)
+    if js:
+        out += fill(unify_font_json(js), jv, dates, extras) + tail
+    return HANGUL_MARK + out
+
+
+def hangul_replace(raw: str, old: str, new: str) -> str:
+    """HTML과 원본 데이터에서 처음 나오는 old를 하나씩 바꾼다(문서링크 표식 넣기)."""
+    head, js, tail = _hangul_parts(raw)
+    return head.replace(old, new, 1) + js.replace(old, new, 1) + tail
+
+
+def _bundle_name(b: str) -> str:
+    """예전 묶음 이름을 지금 이름으로: PDF로 넣은 서식 → 나의 업로드 공문(서식 파일은 그대로 둔다)."""
+    b = b.strip()
+    return "나의 업로드 공문" if b == "PDF로 넣은 서식" else b
+
 
 def parse(text: str, path: str = "") -> Template:
     head, sep, body = text.replace("\r\n", "\n").partition("\n---\n")
@@ -452,10 +766,11 @@ def parse(text: str, path: str = "") -> Template:
                     receiver_convert=meta.get("수신자변환", ""), attach_excel=meta.get("붙임엑셀", "").strip(),
                     attach_hwp=meta.get("붙임한글", "").strip(), upload_hint=meta.get("수신자엑셀안내", "").strip(),
                     attach_hint=meta.get("붙임엑셀안내", "").strip(),
-                    options_hidden=meta.get("선택안가림", "").strip() in ("예", "1", "true", "True"), bundle=meta.get("묶음", ""),
+                    options_hidden=meta.get("선택안가림", "").strip() in ("예", "1", "true", "True"), bundle=_bundle_name(meta.get("묶음", "")),
                     order=int(meta["순서"]) if meta.get("순서", "").isdigit() else 0,
                     extras=extras, carry=carry,
                     external_receiver=meta.get("수신자찾기", "") == EXTERNAL_RECEIVER,
+                    multi_receiver=meta.get("수신자행추가", "").strip() in ("예", "1", "true", "True"),
                     name_after=meta.get("이름칸뒤", ""),
                     front=[x.strip() for x in re.split(r"[,，;]", meta.get("앞칸", "")) if x.strip()],
                     masks=[x.strip() for x in re.split(r"[,，;]", meta.get("가림", "")) if x.strip()])
@@ -515,6 +830,8 @@ def dump(t: Template) -> str:
         head.append(f"묶음: {t.bundle}")
     if t.order:
         head.append(f"순서: {t.order}")
+    if t.multi_receiver:
+        head.append("수신자행추가: 예")
     if t.name_after:
         head.append(f"이름칸뒤: {t.name_after}")
     if t.front:
@@ -811,7 +1128,7 @@ PARA_MARK_RE = re.compile(r"【문단:(\d+):(-?\d+)(?::(\d):(\d+))?】")   # 【
 # 서식 본문 맨 앞의 문단 모양 지시(원본 공문 줄 위치 그대로 옮길 때). 한 줄에 하나:
 #   [줄간격:130]  본문 줄 간격(%)      [표줄간격:120]  표 칸 줄 간격(%)
 #   [줄나눔:글자]  한글을 글자 단위로 나눔(기본은 어절)   [정렬:양쪽]  양쪽 정렬
-_LAYOUT_RE = re.compile(r"^\[(줄간격|표줄간격|줄나눔|정렬):([^\]]+)\]\s*$")
+_LAYOUT_RE = re.compile(r"^\[(줄간격|표줄간격|줄나눔|정렬|빨간날짜):([^\]]+)\]\s*$")
 _LAYOUT = {}      # _to_html이 본문을 바꾸는 동안만 쓰는 값
 
 
@@ -891,9 +1208,11 @@ def emphasize(text_html: str, force: bool = False) -> str:
 _DECO = {"굵게": ('<b style="font-weight:bold;">', "</b>"),
          "밑줄": ('<u style="text-decoration:underline;">', "</u>"),
          # 자동 빨간 날짜(emphasize)와 감싸는 순서를 달리해 emph=False 때 지워지지 않게 한다
-         "빨강": (f'<span style="color:{EMPH_COLOR};"><font color="{EMPH_COLOR}">', "</font></span>")}
-_DECO_RE = re.compile(r"\[줄바꿈\]|\[/?(?:굵게|밑줄|빨강)\]|\[(?:크기|자간):-?\d+(?:\.\d+)?\]|\[/(?:크기|자간)\]")
-_TAG_RE = re.compile(r"\[(/?)(굵게|밑줄|빨강|크기|자간)(?::(-?\d+(?:\.\d+)?))?\]")
+         "빨강": (f'<span style="color:{EMPH_COLOR};"><font color="{EMPH_COLOR}">', "</font></span>"),
+         # 형광펜(글자 음영) — 임대운영 안내문 서식의 노란 칠
+         "형광": ('<span style="background-color:#FFFFCC;background:#FFFFCC;">', "</span>")}
+_DECO_RE = re.compile(r"\[줄바꿈\]|\[/?(?:굵게|밑줄|빨강|형광)\]|\[(?:크기|자간):-?\d+(?:\.\d+)?\]|\[/(?:크기|자간)\]")
+_TAG_RE = re.compile(r"\[(/?)(굵게|밑줄|빨강|형광|크기|자간)(?::(-?\d+(?:\.\d+)?))?\]")
 _LINEBREAK_RE = re.compile(r"[ 	]*\[줄바꿈\][ 	]*")
 _SPACING_OPEN_RE = re.compile(r"\[자간:(-?\d+(?:\.\d+)?)\]")     # [자간:-2] = 글자 사이 -2%
 _CLOSE_SPACE_RE = re.compile(r"((?:</b>|</u>|</span>|</font>)+(?:<(?:b|u|span|font)[^>]*>)*) ")   # 꾸밈 경계 바로 뒤 빈칸
@@ -1087,6 +1406,13 @@ def _table(lines: list[str], hwp: bool = False, no: int = 1) -> str:
                 # 왼쪽 정렬 칸은 줄마다 문단으로: 넘치는 줄이 □·*·- 기호 뒤 글자에 맞춰 바뀐다
                 body = "".join(_body_p(x, pt, _LAYOUT.get("cell_lh") or CELL_LINE_HEIGHT, hwp, cell=True, force=hot)
                                for x in parts)
+            elif _LAYOUT.get("cell_lh"):
+                # [표줄간격:N]이면 가운데 칸도 줄마다 문단으로 나눠 줄 간격 표식을 단다(웹한글은 <br>에 줄 간격을 안 줌)
+                lh = _LAYOUT["cell_lh"]
+                mark = para_mark(0, 0, int(str(lh).rstrip("%"))) if hwp else ""
+                body = "".join(f'<p align="{align}" style="text-align:{align};margin:0;line-height:{lh};{f}">'
+                               f'<span style="{f}"><font face="{FONT_FAMILY}">{mark}'
+                               f'{_line_html(x, hot) or "&nbsp;"}</font></span></p>' for x in parts)
             else:
                 inner = "<br>".join(f'<span style="{f}"><font face="{FONT_FAMILY}">'
                                     f'{_line_html(x, hot) or "&nbsp;"}</font></span>' for x in parts)
@@ -1128,7 +1454,7 @@ def keep_dates_together(html: str) -> str:
 def to_html(body: str, hwp: bool = False, emph: bool = True) -> str:
     """채운 본문 텍스트를 HTML로 바꾼다. hwp=True면 웹한글에 넣을 HTML(여백 대신 para_mark 표식).
     emph=False면 중요한 날짜도 빨간 글씨로 쓰지 않는다(내부결재). 날짜는 한 줄에 들어가게 붙여 쓴다."""
-    if "[빨강]" in body:     # 원본 꾸밈을 직접 넣은 서식은 날짜를 저절로 빨갛게 하지 않는다
+    if "[빨강]" in body or re.search(r"(?m)^\[빨간날짜:끔\]", body):   # 원본 꾸밈 그대로인 서식은 날짜를 저절로 빨갛게 하지 않는다
         emph = False
     html = keep_dates_together(_to_html(body, hwp))
     return html if emph else _EMPH_WRAP_RE.sub(lambda m: m.group(1), html)
@@ -1172,9 +1498,13 @@ def _to_html_body(body: str, hwp: bool = False) -> str:
             table = []
         # 붙임 둘째 줄부터('      2. …')는 서식 txt에서 빈칸으로 '붙임  ' 뒤 열에 맞춰 둔 것이므로
         # 빈칸 수 대신 '붙임  '의 실제 너비로 들여 써서 1. 2. 3.이 같은 열에 오게 한다
-        m = re.match(r"붙임 +", line)
+        # 임대운영 안내문 서식은 '  붙임  1.'처럼 붙임 앞에 빈칸을 둔다 — 그 빈칸은 둘째 줄 칸 수에만 더하고
+        # 붙임은 줄 처음에 둔다(탭 위치를 맞추려고)
+        m = re.match(r"( *)(붙임 +)", line)
         if m:
-            units = _units(m.group(0))
+            units = _units(m.group(1)) + _units(m.group(2))
+            line = line[len(m.group(1)):]
+            m = re.match(r"붙임 +", line)
             if hwp:
                 # 웹한글: '붙임' 뒤와 2. 3. 앞에 탭을 넣어 같은 탭 위치에 맞춘다(글꼴·빈칸 너비와 상관없다)
                 html.append(_p("붙임" + TAB_MARK + _line_html(line[m.end():]), "left"))

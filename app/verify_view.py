@@ -970,17 +970,23 @@ class VerifyDialog(tk.Toplevel):
         self.on_change()
 
     # ---------------- 엑셀로 받기 · 올려 적용 ----------------
-    def _wait_saved(self) -> bool:
+    def _wait_saved(self, again, tries: int = 0) -> bool:
+        """고치던 칸·메모를 먼저 저장한다. 저장 중이면 끝난 뒤 again()으로 저절로 이어서 한다.
+        (예전엔 '저장이 끝난 뒤 다시 눌러 주세요'만 아래에 적고 끝나, 단추를 눌러도 아무 일이 없는 것처럼 보였다)"""
         self._close_editor(True)
         for v in self.views:
             self._memo_save(v)
         if self.busy or self.queue:
-            self._set_status("저장이 끝난 뒤 다시 눌러 주세요.")
+            if tries < 100:
+                self._set_status("고친 칸을 저장하는 중… 끝나면 이어서 합니다")
+                self.after(200, lambda: again(tries + 1))
+            else:
+                messagebox.showwarning("자격검증 기록", "저장이 끝나지 않아 멈췄습니다. 잠시 뒤 다시 눌러 주세요.", parent=self)
             return False
         return True
 
-    def _export_xlsx(self):
-        if not self._wait_saved():
+    def _export_xlsx(self, tries: int = 0):
+        if not self._wait_saved(self._export_xlsx, tries):
             return
         from tkinter import filedialog
         path = filedialog.asksaveasfilename(
@@ -998,19 +1004,30 @@ class VerifyDialog(tk.Toplevel):
         kind = self.kind
         self._run(lambda: vl.store_export_xlsx(path, kind), done)
 
-    def _import_xlsx(self):
-        if not self._wait_saved():
-            return
-        from tkinter import filedialog
-        path = filedialog.askopenfilename(
-            parent=self, title="적용할 자격검증 기록 엑셀 고르기",
-            initialdir=os.path.join(os.path.expanduser("~"), "Desktop"), filetypes=[("엑셀 파일", "*.xlsx")])
+    def _import_xlsx(self, tries: int = 0, path: str = ""):
         if not path:
+            from tkinter import filedialog
+            path = filedialog.askopenfilename(
+                parent=self, title="적용할 자격검증 기록 엑셀 고르기",
+                initialdir=os.path.join(os.path.expanduser("~"), "Desktop"), filetypes=[("엑셀 파일", "*.xlsx")])
+            if not path:
+                return
+        if not self._wait_saved(lambda n: self._import_xlsx(n, path), tries):
+            return
+        other = next((k for k in vl.KINDS if k != self.kind and k in os.path.basename(path)), "")
+        if other and not messagebox.askyesno(
+                "엑셀 올려 적용", f"고른 파일은 {other} 기록입니다(파일 이름: {os.path.basename(path)}).\n"
+                                f"지금 화면은 {self.kind} 기록입니다. 그래도 {self.kind} 기록에 적용할까요?\n\n"
+                                f"(아니요 → 오른쪽 위에서 {other}로 바꾼 뒤 다시 올려 주세요)", parent=self):
             return
         try:
             got = vl.read_xlsx(path, self.kind)
         except vl.ExcelError as ex:
             messagebox.showwarning("엑셀 올려 적용", str(ex), parent=self)
+            return
+        except Exception as ex:          # 예상 못 한 오류도 조용히 끝나지 않게 알린다
+            messagebox.showwarning("엑셀 올려 적용", f"엑셀을 읽지 못했습니다.\n{type(ex).__name__}: {ex}\n\n"
+                                   "엑셀에서 파일을 저장하고 닫은 뒤 다시 올려 주세요.", parent=self)
             return
         lines = "\n".join(f"· {k}: 지금 {len(self.rows[k])}줄 → {len(rows)}줄" for k, rows in got.items())
         if not messagebox.askyesno(

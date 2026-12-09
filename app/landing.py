@@ -293,8 +293,9 @@ class Home(HitCanvas):
     def __init__(self, parent, on_select, logo_path: str = "", version: str = "", counts: dict | None = None,
                  on_pick=None, items=None, on_new=None, shortcuts=(), history=None, on_history=None, user=None,
                  on_more=None, todo=None, on_todo=None, on_todo_all=None, on_check=None,
-                 on_todo_hide=None):
+                 on_todo_hide=None, on_suggest=None):
         super().__init__(parent, bg=PAGE)
+        self.on_suggest = on_suggest            # 바로가기 위 [건의사항 제출] → 홈넷 사내메일
         self.todo = todo or (lambda: [])        # () → 이달의 업무 [{"title","date","urgency",…}]
         self.on_todo = on_todo                  # 줄을 누르면 on_todo(항목)
         self.on_todo_hide = on_todo_hide        # 카드 ✕ → on_todo_hide(항목, True), [모두 보기]에서 되돌리면 False
@@ -567,6 +568,21 @@ class Home(HitCanvas):
         # ---- 오른쪽: 바로가기 ----
         px0, px1 = rx0, w - m
         py0 = 30 * k
+        if self.on_suggest:                     # 바로가기 카드 위 오른쪽: [건의사항 제출](사용자 요청 2026-12-09)
+            py0 = 46 * k
+            bt = self.create_text(0, 0, text="건의사항 제출", font=(FONT, fs(9.5, k, 8), "bold"))
+            bw = self.bbox(bt)[2] - self.bbox(bt)[0]
+            self.delete(bt)
+            bx1, by0, by1 = px1, 6 * k, 36 * k
+            bx0 = bx1 - bw - 46 * k
+            P.shadow(bx0, by0, bx1, by1, (by1 - by0) / 2, alpha=14, dy=2)
+            P.rrect(bx0, by0, bx1, by1, (by1 - by0) / 2, CARD, outline=BORDER)
+            P.icon("mail", bx0 + 18 * k, (by0 + by1) / 2, 10 * k, PRIMARY_D)
+            st = self.create_text(bx0 + 30 * k, (by0 + by1) / 2, anchor="w", text="건의사항 제출",
+                                  font=(FONT, fs(9.5, k, 8), "bold"), fill=TEXT)
+            self.rects["suggest"] = (bx0, by0, bx1, by1)
+            self.add_hit((bx0, by0, bx1, by1), self.on_suggest,
+                         lambda v: self.itemconfigure(st, fill=PRIMARY_D if v else TEXT))
         pad = 20 * k
         tg = 12 * k
         tw = (rw - pad * 2 - tg) / 2
@@ -603,10 +619,10 @@ class Home(HitCanvas):
 
         # ---- 오른쪽: 이달의 업무(나의 공문·업무 일정표에 기한을 넣은 것) ----
         p2y0 = p1y1 + gap
-        p2y1 = h - m - 16 * k
+        p2y1 = h - m - 24 * k
         self.create_text(px1 - 4 * k, p2y1 + 8 * k, anchor="ne", justify="right", width=rw,
                          text="Developers: 최문원 · 오영철 · 이동욱 · 김경훈",
-                         font=(FONT, fs(7.5, k, 7)), fill=MUTED)          # 개발자(작고 연하게)
+                         font=(FONT, fs(10, k, 8.5)), fill=SUB)           # 개발자(사용자 요청 2026-12-09: 더 크게)
         P.card(px0, p2y0, px1, p2y1, 18 * k)
         self.rects["todo"] = (px0, p2y0, px1, p2y1)
         self.create_text(px0 + pad + 2 * k, p2y0 + 32 * k, anchor="w", text="이달의 업무",
@@ -752,7 +768,7 @@ Landing = Home      # 예전 이름
 # ======================================================================
 #  서식 고르기
 # ======================================================================
-RIGHT_BUNDLES = ("임대·계약",)     # 매월 서식이지만 오른쪽 '기타 공문'에 보이는 묶음(사용자 2026-12-08)
+RIGHT_BUNDLES = ("임대·계약", "나의 업로드 공문")     # 매월 서식이지만 오른쪽 '기타 공문'에 보이는 묶음(사용자 2026-12-08)
 
 
 def side(t) -> str:

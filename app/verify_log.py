@@ -922,7 +922,7 @@ def store_export_xlsx(path: str, kind: str = "") -> int:
     thin = Side(style="thin", color="A0A8B8")
     box = Border(left=thin, right=thin, top=thin, bottom=thin)
     head_fill = PatternFill("solid", fgColor="DCE6F5")
-    widths = {"pick": 10, "text": 14, "date": 13, "num": 8, "total": 8, "status": 15, "check": 9, "memo": 50}
+    widths = {"pick": 10, "fixed": 10, "text": 14, "date": 13, "num": 8, "total": 8, "status": 15, "check": 9, "memo": 50}
     n = 0
     for s in sheets(kind):
         ws = wb.create_sheet(s.name[:31])
@@ -936,7 +936,7 @@ def store_export_xlsx(path: str, kind: str = "") -> int:
             h.font, h.fill, h.border = Font(bold=True), head_fill, box
             h.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
             ws.cell(HEAD_ROW + 1, c).border = box
-            ws.column_dimensions[get_column_letter(c)].width = widths[f.kind]
+            ws.column_dimensions[get_column_letter(c)].width = widths.get(f.kind, 12)   # 새 칸 종류(fixed 등)도 받기 되게
         ws.column_dimensions["A"].width = 2
         for j, rec in enumerate(data.get(s.key, [])):
             r = FIRST_ROW + j

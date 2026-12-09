@@ -536,19 +536,22 @@ def set_receiver(driver, docinfo: str, receiver: str, log, upload_path: str = ""
         add_external_receiver(driver, " ".join(receiver.split()), log)
     elif upload_path:
         upload_receivers(driver, win, upload_path, log)
-    elif any(text in r for r in rows):
-        log(f"  - 수신자 '{text}': 이미 있음")
     else:
-        n0 = driver.execute_script("return recvList.GetListCount();")
-        driver.execute_script(
-            "document.getElementById('deptNameEdit').value = arguments[0]; inputHandRecvHandler();",
-            text)
-        time.sleep(0.6)
-        msg = _accept_alert(driver)
-        n1 = driver.execute_script("return recvList.GetListCount();")
-        if n1 <= n0:
-            raise DraftError(f"수신자 '{text}'를 넣지 못했습니다{(' (' + msg + ')') if msg else ''}.")
-        log(f"✅ 수신자(수기입력): {text}")
+        for one in [x.strip() for x in text.split(";") if x.strip()]:   # 수신자 여러 분: ';'로 나눠 한 분씩
+            if any(one in r for r in rows):
+                log(f"  - 수신자 '{one}': 이미 있음")
+                continue
+            n0 = driver.execute_script("return recvList.GetListCount();")
+            driver.execute_script(
+                "document.getElementById('deptNameEdit').value = arguments[0]; inputHandRecvHandler();",
+                one)
+            time.sleep(0.6)
+            msg = _accept_alert(driver)
+            n1 = driver.execute_script("return recvList.GetListCount();")
+            if n1 <= n0:
+                raise DraftError(f"수신자 '{one}'를 넣지 못했습니다{(' (' + msg + ')') if msg else ''}.")
+            log(f"✅ 수신자(수기입력): {one}")
+            rows = driver.execute_script(_JS_RECV_ROWS) or []
 
     # 결재정보 창에 반영됐는지 볼 표본: 목록 첫 줄에서 '구분'(외부 등)을 뺀 수신자 이름
     rows = driver.execute_script(_JS_RECV_ROWS) or []
@@ -791,28 +794,29 @@ def insert_body(driver, draft_handle: str, body_html: str, log, subcase: int = 0
         log("⚠️ 본문 위치(누름틀)를 찾지 못했습니다. 미리보기의 본문을 직접 붙여 넣어 주세요.")
         return False
     driver.set_script_timeout(30)
-    res = driver.execute_async_script(_JS_INSERT, f"<html><body>{body_html}</body></html>", target)
+    import doc_template as dtpl
+    hangul = dtpl.is_hangul(body_html)       # 한글파일에서 복사한 본문: 원본 그대로(한글 원본 데이터 포함) 넣는다
+    html = body_html[len(dtpl.HANGUL_MARK):] if hangul else f"<html><body>{body_html}</body></html>"
+    res = driver.execute_async_script(_JS_INSERT, html, target)
     driver.switch_to.default_content()
     if not res or not res.get("ok"):
         log(f"⚠️ 본문 넣기 실패({(res or {}).get('err', '')}). 직접 붙여 넣어 주세요.")
         return False
     info = res.get("info") or {}
-    log(f"✅ 본문 입력 ('{target}' 위치)")
+    log(f"✅ 본문 입력 ('{target}' 위치{', 한글파일 서식 그대로' if hangul else ''})")
     if (info.get("endsAfterTrim") or info.get("ends") or 0) > 1:
         log("⚠️ 본문 끝에 '끝.'이 2개 남았습니다. 아래쪽 '끝.'을 직접 지워 주세요.")
     _enter_hwp_frame(driver)
     try:
         apply_para_marks(driver, body_html, log)
         apply_tab_marks(driver, body_html, log, target)
+        apply_attach_margin(driver, log, target)
         apply_table_fonts(driver, body_html, log)
-        if fit_spacing:
-            apply_fit_spacing(driver, log, target)
-            if "⟦" not in body_html:                          # 링크가 있으면 링크를 넣은 뒤(refit_body)
-                apply_pull_up(driver, log, target, pull=False)  # 빈칸에서 끊겼는데 크게 빈 줄은 긴 낱말을 끌어온다
-        elif not CHAR_BREAK_MARK_RE.search(body_html) and "⟦" not in body_html:
-            # 어절 단위 문단: 빈칸이 벌어진 줄은 다음 줄 낱말을 올린다.
-            # 문서링크 표식(⟦…⟧)이 있으면 링크를 넣은 뒤(refit_body) 한 번만 한다 — 링크 글자로 줄이 다시 바뀌므로
-            apply_pull_up(driver, log, target)
+        # 올린 뒤 한 번 더 검토(낱말 한 줄·벌어진 빈칸·표 한 장). 문서링크 표식(⟦…⟧)이 있으면
+        # 링크를 넣은 뒤(refit_body) 한 번만 한다 — 링크 글자로 줄이 다시 바뀌므로
+        if "⟦" not in body_html:
+            review_body(driver, log, target, pull=not CHAR_BREAK_MARK_RE.search(body_html),
+                        sizes=dtpl.table_font_sizes(body_html) if hangul else None)
     finally:
         driver.switch_to.default_content()
     return True
@@ -968,7 +972,7 @@ return JSON.stringify(out);
 """
 
 
-def refit_body(driver, draft_handle: str, log, subcase: int = 0) -> None:
+def refit_body(driver, draft_handle: str, log, subcase: int = 0, sizes: list | None = None) -> None:
     """본문을 옮겨 적고 문서링크까지 넣은 뒤 다시 한 번: 링크 글자(예: '주거복지실-1305(2026.06.01.)')가
     표식보다 길어 줄이 새로 나뉘면 빈칸이 벌어지므로, 그 줄을 다시 올리거나 넓혀 메운다."""
     driver.switch_to.window(draft_handle)
@@ -977,11 +981,401 @@ def refit_body(driver, draft_handle: str, log, subcase: int = 0) -> None:
         fields = probe_hwp(driver)["field_list"]
         bodies = [f for f in fields if any(h in f for h in BODY_FIELD_HINTS)]
         if bodies:
-            apply_pull_up(driver, log, bodies[min(subcase, len(bodies) - 1)])
+            review_body(driver, log, bodies[min(subcase, len(bodies) - 1)], sizes=sizes)
     except Exception as ex:
-        log(f"⚠️ 문서링크 뒤 빈칸 다시 맞추기를 하지 못했습니다: {str(ex).splitlines()[0][:80]}")
+        log(f"⚠️ 문서링크 뒤 다시 검토하지 못했습니다: {str(ex).splitlines()[0][:80]}")
     finally:
         driver.switch_to.default_content()
+
+
+# 붙임 줄: 왼쪽 끝에서 시작(여백·내어쓰기 0). 한글 원본은 붙임 문단에 왼쪽 여백이 있어 들여 써졌다.
+_JS_ATTACH_MARGIN = r"""
+var h = window.HwpCtrl, f = arguments[0], out = {n: 0, errs: []};
+function ptext(p) {
+  h.SetPos(0, p, 99999); var n = h.GetPos().pos; if (!n) return '';
+  var t = ''; try { h.SelectText(p, 0, p, n); t = String(h.GetTextFile('UNICODE', 'saveblock') || ''); } catch (e) {}
+  try { h.Run('Cancel'); } catch (e) {}
+  return t.replace(/[\r\n]/g, '');
+}
+try {
+  h.MoveToField(f, true, true, false); var s0 = h.GetPos();
+  h.MoveToField(f, true, false, false); var s1 = h.GetPos();
+  for (var p = s0.para; p <= s1.para; p++) {
+    var t = ptext(p);
+    if (!/^\s*붙임(?![과을의이에은])/.test(t)) continue;
+    var q = p;
+    while (t.indexOf('끝.') < 0 && q + 1 <= s1.para) {
+      var t2 = ptext(q + 1);
+      if (!/^\t/.test(t2)) break;
+      q++; t = t2;
+    }
+    h.SelectText(p, 0, q, 1);
+    var a = h.CreateAction('ParagraphShape'), ps = a.CreateSet(); a.GetDefault(ps);
+    ps.SetItem('LeftMargin', 0); ps.SetItem('Indentation', 0); a.Execute(ps);
+    try { h.Run('Cancel'); } catch (e) {}
+    out.n += q - p + 1; p = q;
+  }
+  try { h.MovePos(2); } catch (e) {}
+} catch (e) { out.errs.push(String(e)); }
+return JSON.stringify(out);
+"""
+
+
+def apply_attach_margin(driver, log, field: str) -> None:
+    """붙임 줄(붙임 ~ 끝.)을 왼쪽 끝에서 시작하게 한다."""
+    try:
+        res = json.loads(driver.execute_script(_JS_ATTACH_MARGIN, field) or "{}")
+    except Exception as ex:
+        res = {"errs": [str(ex).splitlines()[0][:120]]}
+    if res.get("errs"):
+        log(f"⚠️ 붙임 줄을 왼쪽 끝으로 맞추지 못했습니다 {res['errs']}")
+    elif res.get("n"):
+        log("✅ 붙임 줄 왼쪽 끝 맞춤")
+
+
+# 줄 맞춤(내어쓰기): '2. 귀하께서…'처럼 번호로 시작하는 문단은 둘째 줄부터 번호 다음 글자에 맞춘다.
+# 사람이 하던 일: 첫 글자 왼쪽을 클릭하고 Shift+Tab(내어쓰기 위치 설정). 표 칸은 건드리지 않는다.
+_JS_HANGING = r"""
+var h = window.HwpCtrl, f = arguments[0], out = {n: 0, errs: []};
+var HEAD = /^([\s ]*)(\d{1,2}\.|[가-하]\.|\d{1,2}\)|[※□○◦·\-*]|\(\d{1,2}\)|[①-⑳])[\s ]+/;
+function ptext(p) {
+  h.SetPos(0, p, 99999); var n = h.GetPos().pos; if (!n) return '';
+  var t = ''; try { h.SelectText(p, 0, p, Math.min(n, 40)); t = String(h.GetTextFile('UNICODE', 'saveblock') || ''); } catch (e) {}
+  try { h.Run('Cancel'); } catch (e) {}
+  return t.replace(/[\r\n]/g, '');
+}
+try {
+  h.MoveToField(f, true, true, false); var s0 = h.GetPos();
+  h.MoveToField(f, true, false, false); var s1 = h.GetPos();
+  for (var p = s0.para; p <= s1.para; p++) {
+    var t = ptext(p), m = HEAD.exec(t);
+    if (!m || /^\s*붙임/.test(t)) continue;
+    var start = (p === s0.para ? s0.pos : 0);
+    h.SetPos(0, p, start + m[0].length);
+    h.Run('ParagraphShapeIndentAtCaret');
+    out.n++;
+  }
+  try { h.MovePos(2); } catch (e) {}
+} catch (e) { out.errs.push(String(e)); }
+return JSON.stringify(out);
+"""
+
+
+def apply_hanging(driver, log, field: str) -> None:
+    """번호로 시작하는 문단의 둘째 줄을 번호 다음 글자에 맞춘다(Shift+Tab 내어쓰기)."""
+    try:
+        res = json.loads(driver.execute_script(_JS_HANGING, field) or "{}")
+    except Exception as ex:
+        res = {"errs": [str(ex).splitlines()[0][:120]]}
+    if res.get("errs"):
+        log(f"⚠️ 줄 맞춤(내어쓰기)을 하지 못했습니다 {res['errs']}")
+    elif res.get("n"):
+        log(f"✅ 줄 맞춤(내어쓰기) {res['n']}문단")
+
+
+def review_body(driver, log, field: str, pull: bool = True, sizes: list | None = None) -> None:
+    """기안 창에 올린 뒤 한 번 더 검토한다(사용자 요청 2026-12-08).
+    ① 낱말이 두 줄로 끊기면 자간을 조금 바꿔(Shift+Alt+N 좁게 / W 넓게) 한 줄에 넣고
+    ② 글자 사이가 크게 벌어진 줄은 자간을 줄여 다음 줄 낱말을 끌어오고
+    ③ 줄 간격(본문·표 안 모두 110~160%): 다 한 장에 들어가면 160%, 아니면 줄여서
+       붙임 앞(가·나·다·라 항목)까지 첫 장에 들어가게 한다."""
+    log("올린 공문을 한 번 더 검토합니다(낱말 한 줄 · 빈칸 · 줄 간격)…")
+    apply_hanging(driver, log, field)
+    apply_fit_spacing(driver, log, field)
+    if pull:
+        apply_pull_up(driver, log, field)
+        apply_fit_spacing(driver, log, field, quiet=True)   # 끌어올린 뒤 새로 끊긴 낱말
+    apply_table_size(driver, log, field, sizes or [])
+    apply_cell_fit(driver, log, field)
+    apply_page_fit(driver, log, field)
+
+
+# 표 글자 크기: 웹한글에 붙이면 표 안 글자가 본문 크기(13pt)로 커져 칸에서 낱말이 끊긴다.
+# 한글 원본 HTML의 표마다 가장 많이 쓴 글자 크기(pt)를 그 표의 모든 칸에 다시 준다.
+TABLE_FONT = "맑은 고딕"    # 표 안 글자 글꼴(사용자 요청 2026-12-08)
+_JS_TABLE_SIZE = r"""
+var h = window.HwpCtrl, f = arguments[0], sizes = arguments[1], face = arguments[2], out = {n: 0, errs: []};
+
+// 본문 누름틀 안의 표(맨 위 표 + 그 칸 안의 표)를 [{list, para, top}]로 찾는다. top: 맨 위 표 번호
+function bodyTables(h, f) {
+  h.MoveToField(f, true, true, false); var s0 = h.GetPos();
+  h.MoveToField(f, true, false, false); var s1 = h.GetPos();
+  var all = [], c = h.HeadCtrl;
+  while (c) {
+    if (String(c.CtrlID) == 'tbl') { var ap = c.GetAnchorPos(0); all.push({list: ap.Item('List'), para: ap.Item('Para')}); }
+    c = c.Next;
+  }
+  var res = [], owner = {};
+  for (var i = 0; i < all.length; i++)
+    if (all[i].list == 0 && all[i].para >= s0.para && all[i].para <= s1.para) { all[i].top = res.length; res.push(all[i]); }
+  for (var r = 0; r < res.length && r < 50; r++) {
+    var cells = tableCells(h, res[r].list, res[r].para);
+    for (var k = 0; k < cells.length; k++) owner[cells[k]] = res[r].top;
+    for (var i = 0; i < all.length; i++)
+      if (all[i].top === undefined && owner[all[i].list] !== undefined) { all[i].top = owner[all[i].list]; res.push(all[i]); }
+  }
+  return res;
+}
+function enterTable(h, L, P) {      // 표 첫 칸(또는 아무 칸)으로 들어가 그 목록 번호, 못 들어가면 -1
+  h.SetPos(L, P, 0); h.Run('MoveDown');
+  var g = h.GetPos().list;
+  if (g !== L) return g;
+  h.SetPos(L, P, 0); h.Run('MovePrevPosEx');      // 칸 안 표: 커서가 표 뒤에 서므로 한 칸 뒤로(마지막 칸)
+  g = h.GetPos().list;
+  return g !== L ? g : -1;
+}
+function tableCells(h, L, P) {      // 표의 칸 목록 번호들(상하좌우로 따라가며)
+  var first = enterTable(h, L, P);
+  if (first < 0) return [];
+  var seen = {}, queue = [first]; seen[first] = true;
+  var acts = ['TableRightCell', 'TableLowerCell', 'TableLeftCell', 'TableUpperCell'];
+  for (var qi = 0; qi < queue.length && qi < 800; qi++)
+    for (var ai = 0; ai < acts.length; ai++) {
+      h.SetPos(queue[qi], 0, 0); h.Run(acts[ai]);
+      var nl = h.GetPos().list;
+      if (nl !== L && nl !== 0 && !seen[nl]) { seen[nl] = true; queue.push(nl); }
+    }
+  return queue;
+}
+
+try {
+  var tb = bodyTables(h, f);
+  var FACE = ['Hangul', 'Latin', 'Hanja', 'Japanese', 'Other', 'Symbol', 'User'];
+  for (var k = 0; k < tb.length; k++) {
+    if (enterTable(h, tb[k].list, tb[k].para) < 0) continue;
+    h.Run('TableCellBlock'); h.Run('TableCellBlockExtend'); h.Run('TableCellBlockExtend');
+    var act = h.CreateAction('CharShape'), st = act.CreateSet();
+    if (sizes[tb[k].top]) st.SetItem('Height', Math.round(sizes[tb[k].top] * 100));
+    for (var q = 0; q < FACE.length; q++) { st.SetItem('FaceName' + FACE[q], face); st.SetItem('FontType' + FACE[q], 1); }
+    act.Execute(st);
+    var pa = h.CreateAction('ParagraphShape'), ps = pa.CreateSet();   // 칸 줄 나눔: 어절 단위('(미제출 / 포함)')
+    ps.SetItem('BreakNonLatinWord', 0); pa.Execute(ps);
+    try { h.Run('Cancel'); } catch (e) {}
+    out.n++;
+  }
+  try { h.MovePos(2); } catch (e) {}
+} catch (e) { out.errs.push(String(e)); }
+return JSON.stringify(out);
+"""
+
+
+def apply_table_size(driver, log, field: str, sizes: list) -> None:
+    """표 안 글자 크기를 한글 원본대로(표마다 가장 많이 쓴 크기) 다시 준다."""
+    try:
+        res = json.loads(driver.execute_script(_JS_TABLE_SIZE, field, sizes or [], TABLE_FONT) or "{}")
+    except Exception as ex:
+        res = {"errs": [str(ex).splitlines()[0][:120]]}
+    if res.get("errs"):
+        log(f"⚠️ 표 글자 크기를 맞추지 못했습니다 {res['errs']}")
+    elif res.get("n"):
+        log(f"✅ 표 {res['n']}개: 글꼴 {TABLE_FONT}"
+            + (", 글자 크기 원본대로 " + ", ".join(f"{v:g}pt" for v in sizes if v) if sizes else ""))
+
+
+# 표 칸 낱말 한 줄(사용자 요청 2026-12-08 — '행복 e / 음'): 본문 표의 칸마다 낱말이 두 줄로 끊기면
+# 그 문단 자간을 1%씩(최대 CELL_MAX_PCT) 줄여(Shift+Alt+N) 한 줄에 넣는다. 못 넣으면 되돌린다.
+CELL_MAX_PCT = 20
+_JS_CELL_FIT = r"""
+var h = window.HwpCtrl, f = arguments[0], maxStep = arguments[1], out = {fixed: [], failed: [], errs: [], cells: 0};
+var LANG = ['SpacingHangul', 'SpacingLatin', 'SpacingHanja', 'SpacingJapanese', 'SpacingOther', 'SpacingSymbol', 'SpacingUser'];
+function lineOf(L, p, i) { h.SetPos(L, p, i); var k = h.KeyIndicator(); return k.prnpageno * 10000 + k.line; }
+function spacing(L, p, n, delta) {
+  h.SetPos(L, p, 0); h.SelectText(p, 0, p, n);
+  var act = h.CreateAction('CharShape'), st = act.CreateSet(); act.GetDefault(st);
+  try { st.RemoveItem('TextColor'); } catch (e) {}
+  for (var k = 0; k < LANG.length; k++) { var v = Number(st.Item(LANG[k])) || 0; st.SetItem(LANG[k], v + delta); }
+  act.Execute(st);
+  try { h.Run('Cancel'); } catch (e) {}
+}
+function text(L, p, n) {
+  h.SetPos(L, p, 0); var t = '';
+  try { h.SelectText(p, 0, p, n); t = String(h.GetTextFile('UNICODE', 'saveblock') || ''); } catch (e) {}
+  try { h.Run('Cancel'); } catch (e) {}
+  return t.replace(/[\r\n]/g, '');
+}
+function broken(L, p, n, t) {      // 낱말 가운데서 줄이 바뀌는 자리가 있나
+  var prev = lineOf(L, p, 0);
+  for (var i = 1; i < n; i++) {
+    var l = lineOf(L, p, i);
+    if (l !== prev) {
+      if (!/\s/.test(t.charAt(i - 1) || ' ') && !/\s/.test(t.charAt(i) || ' ')) return true;
+      prev = l;
+    }
+  }
+  return false;
+}
+function shortSpill(L, p, n) {     // 두 줄이고 둘째 줄이 짧을 때(낱말 하나 넘침)만 줄인다
+  var first = lineOf(L, p, 0), second = -1, lines = 1;
+  for (var i = 1; i < n; i++) { var l = lineOf(L, p, i); if (l !== first && second < 0) { second = i; lines = 2; } else if (second >= 0 && l !== lineOf(L, p, second)) return false; }
+  return lines === 2 && (n - second) <= Math.max(4, Math.ceil(n * 0.3));
+}
+function fitList(L) {
+  for (var p = 0; p < 30; p++) {
+    if (!h.SetPos(L, p, 0)) break;
+    var g = h.GetPos(); if (g.list !== L || g.para !== p) break;
+    h.SetPos(L, p, 99999); var n = h.GetPos().pos;
+    if (n < 2) continue;
+    var t = text(L, p, n);
+    if (t.length !== n || !broken(L, p, n, t) || (n > 16 && !shortSpill(L, p, n))) continue;   // 짧은 칸 글은 낱말이 안 끊길 때까지
+    var done = 0;
+    for (var k = 1; k <= maxStep; k++) {
+      spacing(L, p, n, -1);
+      if (!broken(L, p, n, t)) { done = k; break; }
+    }
+    if (done) out.fixed.push([t.slice(0, 20), -done]);
+    else { spacing(L, p, n, maxStep); out.failed.push(t.slice(0, 20)); }
+  }
+}
+
+// 본문 누름틀 안의 표(맨 위 표 + 그 칸 안의 표)를 [{list, para, top}]로 찾는다. top: 맨 위 표 번호
+function bodyTables(h, f) {
+  h.MoveToField(f, true, true, false); var s0 = h.GetPos();
+  h.MoveToField(f, true, false, false); var s1 = h.GetPos();
+  var all = [], c = h.HeadCtrl;
+  while (c) {
+    if (String(c.CtrlID) == 'tbl') { var ap = c.GetAnchorPos(0); all.push({list: ap.Item('List'), para: ap.Item('Para')}); }
+    c = c.Next;
+  }
+  var res = [], owner = {};
+  for (var i = 0; i < all.length; i++)
+    if (all[i].list == 0 && all[i].para >= s0.para && all[i].para <= s1.para) { all[i].top = res.length; res.push(all[i]); }
+  for (var r = 0; r < res.length && r < 50; r++) {
+    var cells = tableCells(h, res[r].list, res[r].para);
+    for (var k = 0; k < cells.length; k++) owner[cells[k]] = res[r].top;
+    for (var i = 0; i < all.length; i++)
+      if (all[i].top === undefined && owner[all[i].list] !== undefined) { all[i].top = owner[all[i].list]; res.push(all[i]); }
+  }
+  return res;
+}
+function enterTable(h, L, P) {      // 표 첫 칸(또는 아무 칸)으로 들어가 그 목록 번호, 못 들어가면 -1
+  h.SetPos(L, P, 0); h.Run('MoveDown');
+  var g = h.GetPos().list;
+  if (g !== L) return g;
+  h.SetPos(L, P, 0); h.Run('MovePrevPosEx');      // 칸 안 표: 커서가 표 뒤에 서므로 한 칸 뒤로(마지막 칸)
+  g = h.GetPos().list;
+  return g !== L ? g : -1;
+}
+function tableCells(h, L, P) {      // 표의 칸 목록 번호들(상하좌우로 따라가며)
+  var first = enterTable(h, L, P);
+  if (first < 0) return [];
+  var seen = {}, queue = [first]; seen[first] = true;
+  var acts = ['TableRightCell', 'TableLowerCell', 'TableLeftCell', 'TableUpperCell'];
+  for (var qi = 0; qi < queue.length && qi < 800; qi++)
+    for (var ai = 0; ai < acts.length; ai++) {
+      h.SetPos(queue[qi], 0, 0); h.Run(acts[ai]);
+      var nl = h.GetPos().list;
+      if (nl !== L && nl !== 0 && !seen[nl]) { seen[nl] = true; queue.push(nl); }
+    }
+  return queue;
+}
+try {
+  var tb = bodyTables(h, f), done = {};
+  for (var k = 0; k < tb.length; k++) {
+    var cells = tableCells(h, tb[k].list, tb[k].para);
+    for (var qi = 0; qi < cells.length; qi++) { if (done[cells[qi]]) continue; done[cells[qi]] = 1; out.cells++; fitList(cells[qi]); }
+  }
+  try { h.MovePos(2); } catch (e) {}
+} catch (e) { out.errs.push(String(e)); }
+return JSON.stringify(out);
+"""
+
+
+def apply_cell_fit(driver, log, field: str) -> None:
+    """표 칸에서 낱말이 두 줄로 끊기면 그 칸 글자 자간을 줄여 한 줄에 넣는다."""
+    try:
+        driver.set_script_timeout(180)
+        res = json.loads(driver.execute_script(_JS_CELL_FIT, field, CELL_MAX_PCT) or "{}")
+    except Exception as ex:
+        res = {"errs": [str(ex).splitlines()[0][:120]]}
+    if res.get("errs"):
+        log(f"⚠️ 표 칸 자간 맞춤을 하지 못했습니다 {res['errs']}")
+        return
+    fixed = res.get("fixed", [])
+    if fixed:
+        log(f"✅ 표 칸 자간 맞춤 {len(fixed)}곳: " + ", ".join(f"'{w}' {p:+d}%" for w, p in fixed))
+    for w in res.get("failed", []):
+        log(f"⚠️ 표 칸 '{w}'은(는) 자간 -{CELL_MAX_PCT}%로도 한 줄에 들어가지 않습니다 — 직접 확인해 주세요.")
+
+
+# 줄 간격 맞추기(사용자 요청 2026-12-08): 본문 글과 표 안 글 모두 110~160%.
+# 한 장에 다 들어가면 160%, 아니면 160→110%로 10씩 줄여 ① 끝까지 ② 붙임 앞까지 ③ 마지막 가·나·다·라 항목까지
+# 첫 장에 들어가는 가장 큰 값을 쓴다. 어느 것도 안 되면 110%.
+LINE_STEPS = (160, 150, 140, 130, 120, 110)
+_JS_PAGE_FIT = r"""
+var h = window.HwpCtrl, f = arguments[0], steps = arguments[1], out = {errs: []};
+function plen(p) { h.SetPos(0, p, 99999); return h.GetPos().pos; }
+function ptext(p) {
+  var n = plen(p); if (!n) return '';
+  var t = ''; try { h.SelectText(p, 0, p, n); t = String(h.GetTextFile('UNICODE', 'saveblock') || ''); } catch (e) {}
+  try { h.Run('Cancel'); } catch (e) {}
+  return t.replace(/[\r\n]/g, '');
+}
+function pageEnd(p) { h.SetPos(0, p, plen(p)); return h.KeyIndicator().prnpageno; }
+function shape(v) {
+  var a = h.CreateAction('ParagraphShape'), s = a.CreateSet(); a.GetDefault(s);
+  s.SetItem('LineSpacingType', 0); s.SetItem('LineSpacing', v); a.Execute(s);
+  try { h.Run('Cancel'); } catch (e) {}
+}
+try {
+  h.MoveToField(f, true, true, false); var s0 = h.GetPos();
+  h.MoveToField(f, true, false, false); var s1 = h.GetPos();
+  var tbl = [], c = h.HeadCtrl;
+  while (c) {
+    if (String(c.CtrlID) == 'tbl') {
+      var ap = c.GetAnchorPos(0);
+      if (ap.Item('List') == 0 && ap.Item('Para') >= s0.para && ap.Item('Para') <= s1.para) tbl.push(ap.Item('Para'));
+    }
+    c = c.Next;
+  }
+  var att = -1, item = -1;
+  for (var p = s0.para; p <= s1.para; p++) {
+    var t = ptext(p);
+    if (att < 0 && /^\s*붙임(?![과을의이에은])/.test(t)) att = p;
+    if (att < 0 && /^\s*[가-하]\./.test(t)) item = p;
+  }
+  var before = -1;
+  if (att > s0.para) { before = att - 1; while (before > s0.para && !ptext(before).replace(/\s/g, '')) before--; }
+  var targets = [s1.para]; if (before >= 0) targets.push(before); if (item >= 0) targets.push(item);
+  function setAll(v) {
+    h.SelectText(s0.para, s0.pos, s1.para, s1.pos); shape(v);
+    for (var k = 0; k < tbl.length; k++) {
+      h.SetPos(0, tbl[k], 0); h.Run('MoveDown');
+      if (h.GetPos().list === 0) continue;
+      h.Run('TableCellBlock'); h.Run('TableCellBlockExtend'); h.Run('TableCellBlockExtend'); shape(v);
+    }
+  }
+  var pick = 0, hit = -1;
+  for (var ti = 0; ti < targets.length && !pick; ti++) {
+    for (var si = 0; si < steps.length; si++) {
+      setAll(steps[si]);
+      if (pageEnd(targets[ti]) <= 1) { pick = steps[si]; hit = ti; break; }
+    }
+  }
+  if (!pick) { pick = steps[steps.length - 1]; setAll(pick); }
+  out.pick = pick; out.hit = hit; out.pages = pageEnd(s1.para); out.tables = tbl.length;
+  out.kind = hit < 0 ? '' : (targets[hit] === s1.para ? 'all' : (targets[hit] === before ? 'before' : 'item'));
+  try { h.MovePos(2); } catch (e) {}
+} catch (e) { out.errs.push(String(e)); }
+return JSON.stringify(out);
+"""
+
+
+def apply_page_fit(driver, log, field: str) -> None:
+    """본문·표 안 줄 간격을 110~160%로 맞춰 되도록 첫 장에 넣는다."""
+    try:
+        driver.set_script_timeout(120)
+        res = json.loads(driver.execute_script(_JS_PAGE_FIT, field, list(LINE_STEPS)) or "{}")
+    except Exception as ex:
+        res = {"errs": [str(ex).splitlines()[0][:120]]}
+    if res.get("errs"):
+        log(f"⚠️ 줄 간격을 맞추지 못했습니다 {res['errs']}")
+        return
+    v, kind = res.get("pick"), res.get("kind")
+    where = {"all": "한 장에 모두", "before": "붙임 앞까지 첫 장에", "item": "마지막 항목까지 첫 장에"}.get(kind)
+    if where:
+        log(f"✅ 줄 간격 {v}% — {where} 들어갑니다 (전체 {res.get('pages')}쪽)")
+    else:
+        log(f"⚠️ 줄 간격을 {v}%까지 줄여도 항목이 첫 장에 다 들어가지 않습니다 (전체 {res.get('pages')}쪽)")
 
 
 def apply_pull_up(driver, log, field: str, pull: bool = True) -> None:
@@ -1080,8 +1474,9 @@ return JSON.stringify(out);
 """
 
 
-def apply_fit_spacing(driver, log, field: str) -> bool:
-    """낱말 가운데서 끊긴 줄의 자간을 조절해 낱말이 한 줄에 들어가게 한다. 다 맞췄으면 True."""
+def apply_fit_spacing(driver, log, field: str, quiet: bool = False) -> bool:
+    """낱말 가운데서 끊긴 줄의 자간을 조절해 낱말이 한 줄에 들어가게 한다. 다 맞췄으면 True.
+    quiet: 고칠 곳이 없으면 기록을 남기지 않는다(두 번째 검토)."""
     try:
         driver.set_script_timeout(120)
         res = json.loads(driver.execute_script(_JS_FIT_SPACING, field, FIT_MAX_PCT) or "{}")
@@ -1093,7 +1488,7 @@ def apply_fit_spacing(driver, log, field: str) -> bool:
         return False
     if fixed:
         log(f"✅ 자간 맞춤 {len(fixed)}곳: " + ", ".join(f"'{w}' {p:+d}%" for w, p in fixed))
-    else:
+    elif not quiet:
         log("✅ 자간 맞춤: 낱말이 끊긴 줄이 없습니다")
     if failed:
         log(f"⚠️ 자간 ±{FIT_MAX_PCT}% 안에서 맞추지 못한 낱말: {', '.join(failed)} — 직접 확인해 주세요.")
@@ -1728,7 +2123,9 @@ def create_drafts(driver, parts: list[DraftPart], log=print, notify=None, passwo
                                 f"{how} 문서 [추가]")
             if part.doc_links and draft in driver.window_handles:   # 링크 글자가 들어가 줄이 바뀌었으면 다시 맞춘다
                 log("문서링크를 넣은 뒤 빈칸이 넓은 줄을 다시 맞춥니다…")
-                refit_body(driver, draft, log, subcase=i)
+                import doc_template as _dt
+                refit_body(driver, draft, log, subcase=i, sizes=_dt.table_font_sizes(part.body_html)
+                           if _dt.is_hangul(part.body_html) else None)
         if part.attachments:      # 본문을 넣은 뒤, 이 안이 보이는 동안 오른쪽 '첨부파일'에 올린다
             left = attach_files(driver, draft, part.attachments, log, subcase=i)   # 그 안 탭에, '모든안에 적용?'은 [취소]
             attached = attached or len(left) < len(part.attachments)

@@ -20,7 +20,7 @@ import work_schedule as ws
 
 F = ui_kit.FONT
 TITLE = "임대업무 일정표"
-UPLOAD_BUNDLE = "PDF로 넣은 서식"      # pdf_import.BUNDLE (나의 공문 업로드로 만든 서식)
+UPLOAD_BUNDLE = "나의 업로드 공문"     # pdf_import.BUNDLE (나의 공문 업로드로 만든 서식)
 UPLOAD_LABEL = "PDF 업로드"
 
 
@@ -544,7 +544,7 @@ class TemplatePickDialog(tk.Toplevel):
 
     def __init__(self, master, items: list, have: set, k: float = 1.0):
         super().__init__(master)
-        # 업로드한 PDF로 만든 서식(묶음 'PDF로 넣은 서식')을 맨 위에
+        # 업로드한 PDF로 만든 서식(묶음 '나의 업로드 공문')을 맨 위에
         items = sorted(items, key=lambda x: x[2] != UPLOAD_BUNDLE)
         self.items, self.have, self.result = items, have, None
         self.kind, self.months = "매월", []

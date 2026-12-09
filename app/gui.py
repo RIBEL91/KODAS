@@ -36,7 +36,7 @@ import roster
 import settings_store
 import ui_kit
 
-VERSION = "1.5.2"
+VERSION = "2.0.0"
 FONT = (ui_kit.FONT, 10)
 FONT_B = (ui_kit.FONT, 10, "bold")
 # 수신자 엑셀 업로드 칸: 눈에 띄게 주황 테두리·연한 바탕
@@ -577,7 +577,8 @@ class App:
                                        todo=self._month_due, on_todo=self._open_due,
                                        on_todo_all=lambda: self._show_mydocs(tab=0),
                                        on_todo_hide=self._hide_due,
-                                       on_check=self._quality_check)
+                                       on_check=self._quality_check,
+                                       on_suggest=self._suggest)
         # 새 공문 작성(서식 고르기) 화면: 분야 탭 + 모든 분야에서 비슷한 공문 찾기
         self.picker = landing.Picker(self.main, self._pick_template, self._go_home, logo,
                                      all_items=lambda: list(enumerate(self.templates)), on_area=self._set_area)
@@ -1886,6 +1887,9 @@ class App:
         self.save_btn = ttk.Button(bar, text="고친 내용을 서식에 저장", command=self._save_template)
         self.mode_hint = ttk.Label(bar, foreground="#555", text="")
         self.mode_hint.pack(side="left", padx=8)
+        # 한글파일 원본 본문(서식/한글본문)을 쓰는 공문은 KODAS에서 본문을 고쳐도 홈넷에 반영되지 않으므로 버튼을 숨긴다
+        self.hangul_hint = ttk.Label(bar, foreground="#555",
+                                     text="📄 한글 원본 서식 — 문구는 홈넷 기안 창에서 직접 고치세요")
         # 본문은 [✏ 본문 직접 고치기]를 눌렀을 때만 펼친다
         self.preview = scrolledtext.ScrolledText(pv, wrap="word", font=(ui_kit.FONT, 10), **TEXT_OPTS)
         self.preview.tag_configure("blank", foreground="#c62828", background="#fde8e8")
@@ -1971,6 +1975,7 @@ class App:
             pii_guard.remove(self.renewal_attach)
             self.renewal_attach = ""
         self.result_counts = None
+        self.extra_receivers = []           # 수신자 2, 3 …은 서식을 옮기면 비운다(저장하지 않음)
         self.result_hs, self.result_dirty = None, False
         self._clear_evict_docs()              # 소명결과 해지 안내문(세대마다)은 그 엑셀과 함께 뺀다
         self._clear_inherit_docs()
@@ -2619,6 +2624,8 @@ class App:
         if uses("이름") and not by_excel:
             self.name_row = r
             label = sender.name_hint or ("받는 분 이름" if not sender.internal else "이름")
+            if sender.multi_receiver:
+                label = "수신자 1"
             lb = ttk.Label(f, text="* " + label, font=FONT_B)
             lb.grid(row=r, column=0, sticky="e", padx=8, pady=4)
             side = ttk.Frame(f)
@@ -2628,6 +2635,9 @@ class App:
             self.name_entry.pack(side="left")
             self.name_entry.insert(0, old_values.get("이름", ""))
             self.name_entry.bind("<KeyRelease>", lambda _e: self._refresh())
+            if sender.multi_receiver:
+                self._build_extra_receivers(side)
+                lb.grid_configure(sticky="ne", pady=(8, 4))
             if not self._overlay_shown():     # 처음 화면 검색칸 등에서 커서를 빼앗지 않게
                 self.name_entry.focus_set()
             if "상속인" in sender.receiver:
@@ -2636,14 +2646,8 @@ class App:
                 self._help(f"{label}: 자동 작성 때 홈넷 수신자 탭의 외부유통문서에서 전남광주통합특별시를 펼쳐 "
                            "그 아래 이 기관을 추가합니다. 예) 전남광주통합특별시남구 또는 남구")
             r += 1
-        if uses("주소") and not by_excel:
-            ttk.Label(f, text="동·호 (주소)").grid(row=r, column=0, sticky="e", padx=8, pady=4)
-            self.addr_entry = ttk.Entry(f, width=30)
-            self.addr_entry.grid(row=r, column=1, sticky="w", padx=4)
-            self.addr_entry.insert(0, old_values.get("주소", ""))
-            self.addr_entry.bind("<KeyRelease>", lambda _e: self._refresh())
-            self._help("동·호 (주소): 예) 101동 1001호. 비워도 됩니다.")
-            r += 1
+        if uses("주소") and not by_excel and not sender.multi_receiver:   # 11번 촉구안내는 동·호 칸 대신 수신자 행추가
+            r = self._build_addr_row(f, r, old_values)
 
         today = dt.date.today()
         self.date_widgets = {}
@@ -2781,6 +2785,65 @@ class App:
         if not uses("이름") and not uses("주소") and not fields and not inputs and not t.internal:
             ttk.Label(f, text="이 서식은 넣을 이름·날짜가 없습니다. 아래 본문을 확인하고 필요하면 직접 고쳐 주세요.",
                       foreground="#555").grid(row=0, column=0, padx=8, pady=8)
+
+    def _build_extra_receivers(self, side):
+        """'수신자행추가' 서식: 수신자 1 칸 옆 [＋ 행추가] → 수신자 2, 3 … 칸(한 사람에 한 칸)."""
+        side.pack_propagate(True)
+        first = side.winfo_children()[0]
+        first.pack_forget()
+        top = ttk.Frame(side)
+        top.pack(anchor="w")
+        first.pack(in_=top, side="left")
+        first.lift(top)
+        values = list(getattr(self, "extra_receivers", []))
+        self.extra_entries = []
+
+        def add(text=""):
+            row = ttk.Frame(side)
+            row.pack(anchor="w", pady=(4, 0))
+            ttk.Label(row, text=f"수신자 {len(self.extra_entries) + 2}", font=FONT_B).pack(side="left", padx=(0, 6))
+            e = ttk.Entry(row, width=30)
+            e.pack(side="left")
+            e.insert(0, text)
+            e.bind("<KeyRelease>", lambda _e: self._save_extra())
+            ttk.Button(row, text="빼기", command=lambda: drop(row, e)).pack(side="left", padx=4)
+            self.extra_entries.append(e)
+            return e
+
+        def drop(row, e):
+            self.extra_entries.remove(e)
+            row.destroy()
+            for i, x in enumerate(self.extra_entries):       # 남은 칸 번호를 다시 매긴다
+                x.master.winfo_children()[0].config(text=f"수신자 {i + 2}")
+            self._save_extra()
+
+        def plus():
+            add().focus_set()
+            self._save_extra()
+
+        ttk.Button(top, text="＋ 행추가", command=plus).pack(side="left", padx=6)
+        for v in values:
+            add(v)
+        self._help("수신자 1: 받는 분(예: 101동 101호 홍길동). [＋ 행추가]로 수신자 2, 3 …을 더 넣으면 "
+                   "홈넷 수신자 수기입력에 한 분씩 모두 넣습니다.")
+
+    def _save_extra(self):
+        self.extra_receivers = [e.get().strip() for e in getattr(self, "extra_entries", [])]
+        self._refresh()
+
+    def _extra_names(self, t) -> list:
+        if not getattr(t, "multi_receiver", False):
+            return []
+        return [x for x in getattr(self, "extra_receivers", []) if x]
+
+    def _build_addr_row(self, f, r: int, old_values: dict) -> int:
+        ttk.Label(f, text="동·호 (주소)").grid(row=r, column=0, sticky="e", padx=8, pady=4)
+        self.addr_entry = ttk.Entry(f, width=30)
+        self.addr_entry.grid(row=r, column=1, sticky="w", padx=4)
+        self.addr_entry.insert(0, old_values.get("주소", ""))
+        self.addr_entry.bind("<KeyRelease>", lambda _e: self._refresh())
+        self._help("동·호 (주소): 예) 101동 1001호. 비워도 됩니다.")
+        return r + 1
 
     @staticmethod
     def _move_row(f, src: int, dst: int):
@@ -3728,12 +3791,34 @@ class App:
             values[key] = link.fallback
         return values, dates
 
+    def _doc_values(self, t: dtpl.Template) -> tuple[dict, dict]:
+        """그 안을 채울 값과 날짜."""
+        values, dates = self._values()
+        values.update(getattr(t, "extra_values", {}))  # 세대마다 만든 안(해지 안내문)의 그 세대 값
+        return dtpl.masked_values(t, values), dates    # 머리말 '가림:' 칸은 이름 가운데를 가린다
+
+    def _body_html(self, d: dtpl.Template, body: str, links: list) -> str:
+        """홈넷에 넣을 본문. 한글파일 본문(서식 폴더의 한글본문)이 있으면 그것을 그대로 채워 쓴다(줄·표·글자 모양 원본 그대로)."""
+        src = d.hangul_html
+        if src:
+            try:
+                with open(src, encoding="utf-8") as f:
+                    raw = f.read()
+                values, dates = self._doc_values(d)
+                html = dtpl.fill_hangul(raw, values, dates, d.extras)
+                for link in links:      # 관련 문서번호 자리는 홈넷 [문서링크]로 넣는다
+                    html = dtpl.hangul_replace(html, link.fallback, link.mark)
+                return html
+            except OSError as ex:
+                self.log(f"⚠️ 한글 본문을 읽지 못해 서식 글로 넣습니다: {ex}")
+        for link in links:
+            body = body.replace(link.fallback, link.mark, 1)
+        return dtpl.to_html(body, hwp=True, emph=not d.internal)
+
     def _filled(self, doc: dtpl.Template | None = None) -> tuple[str, str, str]:
         """(제목, 수신자, 본문 텍스트). doc을 주지 않으면 1안(고른 서식)."""
         t = doc or self.current
-        values, dates = self._values()
-        values.update(getattr(t, "extra_values", {}))  # 세대마다 만든 안(해지 안내문)의 그 세대 값
-        values = dtpl.masked_values(t, values)      # 머리말 '가림:' 칸은 이름 가운데를 가린다
+        values, dates = self._doc_values(t)
         title = dtpl.fill(t.title, values, dates, t.extras)
         if t is self.current and self._none(t):
             title = dtpl.add_title_note(title, t.none_label)
@@ -3745,6 +3830,10 @@ class App:
             receiver = "⚠ 이 안의 수신자 엑셀을 골라 주세요"
         else:
             receiver = dtpl.fill_receiver(t.receiver, values)
+            extra = self._extra_names(t)        # 수신자 2, 3 …: 홈넷에서 ';'로 나눠 한 분씩 넣는다
+            if extra:
+                receiver = "; ".join([receiver] + [dtpl.fill_receiver(t.receiver, {**values, "이름": n, "주소": ""})
+                                                   for n in extra])
         body = dtpl.fill(t.body, values, dates, t.extras)
         if getattr(self, "proof_on", False):     # [올바른 문서 만들기]: 넣은 날짜·금액 등도 규칙대로
             title, body = proofread.fix_title(title)[0], proofread.fix(body)[0]
@@ -3817,6 +3906,7 @@ class App:
     def _refresh(self):
         if self.current is None:
             return
+        self._sync_edit_btn()
         self._apply_record()
         self._mark_required()
         if self.edit_mode:
@@ -3867,10 +3957,24 @@ class App:
                 self.preview.tag_add("blank", pos, end)
                 start = end
 
+    def _sync_edit_btn(self):
+        """한글 원본 서식이면 [본문 직접 고치기]를 숨기고 안내를 보인다."""
+        hangul = self.current is not None and bool(self.current.hangul_html)
+        if hangul and not self.edit_mode:
+            self.mode_btn.pack_forget()
+            if not self.hangul_hint.winfo_ismapped():
+                self.hangul_hint.pack(side="left", padx=(0, 8), before=self.proof_btn)
+        else:
+            self.hangul_hint.pack_forget()
+            if not self.mode_btn.winfo_ismapped():
+                self.mode_btn.pack(side="left", before=self.proof_btn)
+
     def _toggle_edit(self):
         if self.current is None:
             return
         t = self.current
+        if not self.edit_mode and t.hangul_html:     # 한글 원본 서식은 홈넷에서 고친다
+            return
         if not self.edit_mode:
             self.edit_mode = True
             # 본문을 펼친다(평소에는 접어 두고 제목·수신자·빈칸 안내만 보인다)
@@ -3997,9 +4101,7 @@ class App:
             dates = self._values()[1]
             for d, (t, r, b), up in zip(docs, filled, uploads):
                 links = self._doc_links(d, dates)
-                for link in links:      # 관련 문서번호 자리는 홈넷 [문서링크]로 넣는다
-                    b = b.replace(link.fallback, link.mark, 1)
-                parts.append(homnet_draft.DraftPart(self._doc_info(t), r, dtpl.to_html(b, hwp=True, emph=not d.internal), up,
+                parts.append(homnet_draft.DraftPart(self._doc_info(t), r, self._body_html(d, b, links), up,
                                                     doc_links=links, external_receiver=d.external_receiver,
                                                     fit_spacing=getattr(self, "proof_on", False)))
             attach = ""
@@ -4047,8 +4149,7 @@ class App:
             for i, (t, r, _) in enumerate(filled, 1))
         all_attach = list(dict.fromkeys(a for p in parts for a in p.attachments))
         if all_attach:
-            msg += "첨부파일: " + ", ".join(os.path.basename(a) for a in all_attach) + \
-                   "\n  (올린 뒤 바탕화면 '첨부파일' 폴더에도 저장합니다)\n\n"
+            msg += "첨부파일: " + ", ".join(os.path.basename(a) for a in all_attach) + "\n\n"
         title, receiver = filled[0][0], " / ".join(r for _, r, _ in filled)
         if left:
             msg += f"⚠ 아직 채우지 않은 칸이 있습니다: {', '.join(left[:6])}\n  (작성 후 홈넷에서 고쳐도 됩니다)\n\n"
@@ -4086,9 +4187,6 @@ class App:
 
         def ok(todo):
             self._explain_files_done()
-            saved = self._save_attachments_desktop(all_attach, title)   # 바탕화면 '첨부파일' 폴더에도
-            if saved:
-                todo = list(todo) + [f"첨부파일은 바탕화면에도 저장했습니다: {saved}"]
             if hwps and not any("첨부:" in s for s in todo):
                 for h in hwps:
                     pii_guard.remove(h)
@@ -4119,25 +4217,6 @@ class App:
                                              + f"\n\n(자세한 기록: KODAS 데이터\\logs\\app_{dt.date.today():%Y%m%d}.log)")
 
         self.run_bg(work, ok, err, busy="공문 작성 중")
-
-    def _save_attachments_desktop(self, files: list, title: str) -> str:
-        """홈넷에 올린 첨부파일을 바탕화면\\첨부파일\\{날짜} {제목}\\ 에도 둔다(사용자 요청 2026-12-02).
-        돌려주는 값: 저장한 폴더(없으면 '')."""
-        files = [f for f in files if f and os.path.isfile(f)]
-        if not files:
-            return ""
-        import shutil
-        safe = re.sub(r'[\\/:*?"<>|]', "", title).strip()[:80] or "공문"
-        folder = os.path.join(os.path.expanduser("~"), "Desktop", "첨부파일", f"{dt.date.today():%Y-%m-%d} {safe}")
-        try:
-            os.makedirs(folder, exist_ok=True)
-            for f in files:
-                shutil.copy2(f, os.path.join(folder, os.path.basename(f)))
-        except OSError as ex:
-            self.log(f"⚠️ 첨부파일을 바탕화면에 저장하지 못했습니다 — {ex}")
-            return ""
-        self.log(f"📁 첨부파일 {len(files)}개를 바탕화면에 저장했습니다: {folder}")
-        return folder
 
     def _busy_info(self, title, msg):
         """작업 중 창이 안내 창을 가리지 않게 잠깐 숨겼다가 다시 띄운다."""
@@ -4594,6 +4673,128 @@ class App:
         self._succession_win = succession_view.SuccessionDialog(self.root, self.cfg, self.k,
                                                                 on_save=self._save_settings, log=self.log)
 
+    # ================= 건의사항 제출(홈넷 사내메일, 사용자 요청 2026-12-09) =================
+    def _suggest(self):
+        """홈 [건의사항 제출]: 분야를 고르고 내용을 적으면 그 분야 담당자에게 홈넷 사내메일로 보낸다."""
+        import homnet_mail
+        win = getattr(self, "_suggest_win", None)
+        if win is not None and win.winfo_exists():
+            win.deiconify(); win.lift(); win.focus_force()
+            return
+        win = tk.Toplevel(self.root)
+        self._suggest_win = win
+        win.title("건의사항 제출")
+        win.transient(self.root)
+        win.resizable(True, True)
+        body = ttk.Frame(win, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="KODAS 건의사항", font=FONT_B).pack(anchor="w")
+        ttk.Label(body, text="분야를 고르고 내용을 적어 [보내기]를 누르면 그 분야 담당자에게 홈넷 사내메일로 보냅니다.",
+                  foreground="#555").pack(anchor="w", pady=(2, 10))
+        kind = tk.StringVar(value="임대")
+        row = ttk.Frame(body)
+        row.pack(anchor="w", pady=(0, 8))
+        ttk.Label(row, text="분야", font=FONT_B).pack(side="left", padx=(0, 10))
+        for k, (name, _uid) in homnet_mail.SUGGEST_TO.items():
+            ttk.Radiobutton(row, text=f"{k}({name})", value=k, variable=kind).pack(side="left", padx=(0, 10))
+        trow = ttk.Frame(body)
+        trow.pack(fill="x", pady=(0, 6))
+        ttk.Label(trow, text="제목", font=FONT_B).pack(side="left", padx=(0, 10))
+        title_e = ttk.Entry(trow)
+        title_e.pack(side="left", fill="x", expand=True)
+        ttk.Label(body, text="내용", font=FONT_B).pack(anchor="w")
+        text = tk.Text(body, width=70, height=12, wrap="word", font=FONT, relief="solid", bd=1)
+        text.pack(fill="both", expand=True, pady=(2, 8))
+        files: list = []                       # 스캔 첨부(사진·PDF 등) — 메일 첨부파일로 올린다
+        arow = ttk.Frame(body)
+        arow.pack(fill="x", pady=(0, 10))
+        flist = ttk.Frame(arow)
+
+        def show_files():
+            for w in flist.winfo_children():
+                w.destroy()
+            for f in files:
+                r = ttk.Frame(flist)
+                r.pack(anchor="w")
+                ttk.Label(r, text=f"📄 {os.path.basename(f)} ({os.path.getsize(f) / 1_000_000:.1f}MB)").pack(side="left")
+                ttk.Button(r, text="빼기", command=lambda x=f: (files.remove(x), show_files())).pack(side="left", padx=4)
+
+        def add_files():
+            got = filedialog.askopenfilenames(parent=win, title="첨부할 스캔 파일 고르기 (여러 개 가능)",
+                                              initialdir=os.path.join(os.path.expanduser("~"), "Desktop"),
+                                              filetypes=[("스캔·사진·PDF", "*.pdf *.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff"),
+                                                         ("모든 파일", "*.*")])
+            for f in got:
+                if f not in files and os.path.getsize(f) > 0:
+                    files.append(f)
+            if sum(os.path.getsize(f) for f in files) > 30_000_000:
+                messagebox.showwarning("첨부파일", "첨부파일은 모두 합쳐 30MB까지 보낼 수 있습니다.\n"
+                                       "큰 파일을 빼거나 [유용한 기능 → 스캔파일 관리]에서 용량을 줄여 주세요.", parent=win)
+            show_files()
+
+        def scan():               # 캡처 도구처럼: 화면에서 필요한 부분을 끌어 골라 PNG로 저장해 붙인다
+            import pii_guard
+            import screen_capture
+
+            def got(path):
+                if path:
+                    files.append(path)
+                    show_files()
+            screen_capture.capture(self.root, os.path.join(pii_guard.temp_dir(), "건의사항캡처"), got,
+                                   hide=(win,))     # KODAS 본 창은 그대로(KODAS 화면을 찍어 보낼 수 있게)
+
+        brow = ttk.Frame(arow)
+        brow.pack(anchor="w")
+        ttk.Button(brow, text="✂ 스캔하기", style="Accent.TButton", command=scan).pack(side="left")
+        ttk.Button(brow, text="📎 파일 고르기", command=add_files).pack(side="left", padx=6)
+        ttk.Label(brow, text="스캔: 화면에서 필요한 부분을 마우스로 끌어 고르면 사진으로 붙습니다 (그만두기 Esc)",
+                  foreground="#777").pack(side="left", padx=4)
+        flist.pack(anchor="w", pady=(4, 0))
+        btns = ttk.Frame(body)
+        btns.pack(fill="x")
+        status = ttk.Label(btns, foreground="#555")
+        status.pack(side="left")
+
+        def send():
+            msg = text.get("1.0", "end").strip()
+            if not msg:
+                messagebox.showwarning("건의사항 제출", "건의 내용을 적어 주세요.", parent=win)
+                text.focus_set()
+                return
+            k = kind.get()
+            name, uid = homnet_mail.SUGGEST_TO[k]
+            head = title_e.get().strip() or msg.splitlines()[0][:30]
+            title = f"[KODAS 건의사항] {k} - {head}"
+            who = " · ".join(x for x in (self.cfg.get("단지명", ""), self.cfg.get("담당자", "")) if x)
+            mail = f"{msg}\n\n-----\n보낸 곳: {who or '-'}\nKODAS {VERSION}"
+            if sum(os.path.getsize(f) for f in files) > 30_000_000:
+                messagebox.showwarning("건의사항 제출", "첨부파일이 30MB를 넘습니다. 몇 개 빼 주세요.", parent=win)
+                return
+            att = f"\n첨부: {len(files)}개" if files else ""
+            if not messagebox.askyesno("건의사항 제출", f"{k} 담당 {name} 님에게 홈넷 사내메일로 보낼까요?\n\n제목: {title}{att}",
+                                       parent=win):
+                return
+            send_btn.state(["disabled"])
+            status.config(text="홈넷 사내메일로 보내는 중…")
+
+            def ok(_r):
+                if win.winfo_exists():
+                    win.destroy()
+                messagebox.showinfo("건의사항 제출", f"{name} 님에게 건의사항을 보냈습니다. 감사합니다!")
+
+            def err(ex):
+                if win.winfo_exists():
+                    send_btn.state(["!disabled"])
+                    status.config(text="")
+                messagebox.showerror("건의사항 제출", f"보내지 못했습니다.\n{ex}", parent=win if win.winfo_exists() else None)
+
+            self._quality_homnet(lambda drv, log: homnet_mail.send_mail(drv, name, uid, title, mail, log, attachments=list(files)), ok, err)
+
+        send_btn = ttk.Button(btns, text="보내기", style="Accent.TButton", command=send)
+        send_btn.pack(side="right")
+        ttk.Button(btns, text="닫기", command=win.destroy).pack(side="right", padx=6)
+        title_e.focus_set()
+
     def _quality_homnet(self, job, on_ok, on_err):
         """품질평가 초안: 홈넷에 로그인(필요하면 VPN 먼저)한 뒤 job(driver, log)를 작업 스레드에서 돌린다."""
         hid, hpw = self.homnet_id.get().strip(), self.homnet_pw.get()
@@ -4645,7 +4846,7 @@ class App:
             mine = [t for t in self.templates if os.path.normcase(os.path.abspath(t.path)) in done]
             for t in mine:
                 lines.append(f"  · [{t.area}] {t.label}")
-            lines.append(f"\n서식 고르기의 각 분야 '{pdf_import.BUNDLE}' 묶음에 들어 있습니다.\n"
+            lines.append(f"\n서식 고르기 오른쪽 '기타 공문'의 '{pdf_import.BUNDLE}' 묶음에 들어 있습니다.\n"
                          "이름·동호수·연락처·날짜는 공문 쓸 때 넣는 칸이 되었습니다. "
                          "남은 개인정보가 없는지 쓰기 전에 한 번 훑어봐 주세요.\n"
                          "[나의 공문 작성] → [공문 넣기]로 내 공문 목록에도 넣을 수 있습니다.")
@@ -5052,7 +5253,7 @@ class App:
             "임대업무 일정표와 같은 방식으로 할 일을 넣고 체크하며, [✎ 이름 바꾸기]·[✕ 일정표 지우기]로 고칩니다.")),
         ("나의 공문 업로드 (PDF → 서식)", (
             "바로가기 [나의 공문 업로드](또는 파일 메뉴)를 누르고 공문 PDF를 고릅니다(여러 개 가능).",
-            "서식이 만들어져 서식 고르기의 각 분야 'PDF로 넣은 서식' 묶음에 들어갑니다. "
+            "서식이 만들어져 서식 고르기 오른쪽 '기타 공문'의 '나의 업로드 공문' 묶음에 들어갑니다. "
             "이름·동호수·연락처·날짜는 공문 쓸 때 넣는 칸이 됩니다.",
             "남은 개인정보가 없는지 처음 쓰기 전에 한 번 훑어보세요.")),
         ("임대 담당자 업무기록", (
@@ -5491,7 +5692,7 @@ class App:
                 "(되살리기: 환경 설정 → 데이터 가져오기에서 그 zip 고르기)\n\n"
                 "초기화하면 아래 내용이 모두 지워지고, KODAS가 처음 설치한 상태로 다시 시작합니다.\n"
                 "  · 단지기본정보(관리소·단지·평형·계좌·업체·결재정보)와 홈넷 계정\n"
-                "  · 환경 설정(디자인)·고친 서식·PDF로 넣은 서식\n"
+                "  · 환경 설정(디자인)·고친 서식·나의 업로드 공문\n"
                 "  · 자격검증 기록·나의 공문·업무 일정표·품질평가 대장·작성 이력·백업\n\n"
                 "[확인]을 누르면 홈넷 비밀번호를 확인합니다.",
                 icon="warning", parent=self.root):
