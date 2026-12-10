@@ -911,12 +911,12 @@ def store_delete(sheet: Sheet, row, kind: str = "") -> None:
 DATE_FMT = "yyyy. m. d."
 
 
-def store_export_xlsx(path: str, kind: str = "") -> int:
-    """지금 기록(세 시트)을 엑셀 파일로 쓴다. 쓴 줄 수."""
+def store_export_xlsx(path: str, kind: str = "", blank: bool = False) -> int:
+    """지금 기록(세 시트)을 엑셀 파일로 쓴다. 쓴 줄 수. blank면 기록 없이 양식(시트·칸 제목)만."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
-    data = store_load(kind)
+    data = {} if blank else store_load(kind)
     wb = Workbook()
     wb.remove(wb.active)
     thin = Side(style="thin", color="A0A8B8")

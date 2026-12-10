@@ -668,12 +668,14 @@ class App:
         ("단지기본정보 작성", "홈넷 계정·관리소·단지 정보\n처음 한 번 넣기"),
         ("이달의 업무", "기한 빠른 순 할 일,\n남은 날짜별 글자 색"),
         ("나의 공문 작성", "내 업무 공문 넣기·달 바꾸기,\n체크·바로 작성"),
-        ("임대 담당자 업무기록", "탭별 기록표·행 추가,\n엑셀로 받기·올려 적용"),
+        ("임대 담당자 업무기록", "탭별 기록표·행 추가,\n양식 내려받기·엑셀 올려 적용"),
         ("공문 작성", "서식 고르기 → 빈칸 넣기\n→ 홈넷에 자동 작성"),
+        ("새 공문 작성하기", "예) 갱신계약 사전서류 제출 안내\n엑셀·한글 넣기 → 자동 작성"),
         ("품질평가서 작성", "① 초안 → ② 폴더링\n→ ③ 한글파일 (테스트중)"),
     )
 
-    TUTORIAL_HIDDEN = {"나의 공문 작성"}   # 튜토리얼에서 뺀 기능(나의 공문·업무 일정표, 사용자 요청 2026-12-02)
+    # 튜토리얼에서 뺀 기능(나의 공문·업무 일정표, 사용자 요청 2026-12-02 / 새 공문 작성하기 카드, 2026-12-10)
+    TUTORIAL_HIDDEN = {"나의 공문 작성", "새 공문 작성하기"}
 
     def _tutorial(self, part: str = "", welcome: bool = False):
         """튜토리얼: 기능마다 화면을 직접 열고 설명할 자리를 차례로 강조한다.
@@ -746,7 +748,26 @@ class App:
             if i is not None:
                 self._pick_template(i)
 
-        A, B, C, D, E, Q = (p for p, _sub in self.TUTORIAL_PARTS)
+        A, B, C, D, E, N, Q = (p for p, _sub in self.TUTORIAL_PARTS)
+
+        def go_renew():            # [새 공문 작성하기] 예시: 갱신계약 사전서류 제출 안내(영구임대) 서식을 연다
+            close_verify()
+            i = next((n for n, t in enumerate(self.templates) if "사전서류 제출 안내(영구임대)" in t.label), None)
+            if i is None:
+                go_write()
+                return
+            if self.current is self.templates[i]:
+                self._show_write()
+                return
+            self._set_area(self.templates[i].area)
+            self._pick_template(i)
+
+        def go_picker():
+            close_verify()
+            i = next((n for n, t in enumerate(self.templates) if "사전서류 제출 안내(영구임대)" in t.label), None)
+            if i is not None:
+                self._set_area(self.templates[i].area)
+            self._show_picker()
 
         # ---- 품질평가 튜토리얼: 메뉴·창을 튜토리얼이 직접 열고(tut_made 표시) 끝나면 닫는다 ----
         qs = {"menu": None}
@@ -867,8 +888,8 @@ class App:
                  text="새 차수·새 달은 [＋ 행 추가]로 줄을 늘립니다.\n"
                       "기록한 차수·요청일·건수는 갱신계약·주택소유 정기검색 공문을 쓸 때 자동으로 들어갑니다.",
                  go=go_verify, over=verify_win, box=vbox("add_btns")),
-            dict(part=D, title="엑셀로 받기 · 올려 적용",
-                 text="[⬇ 엑셀로 받기]로 엑셀 파일로 받고, 엑셀에서 고친 뒤 [⬆ 엑셀 올려 적용]으로 다시 넣습니다.\n"
+            dict(part=D, title="양식 내려받기 · 올려 적용",
+                 text="[⬇ 양식 내려받기]로 빈 엑셀 양식을 받아 적은 뒤 [⬆ 엑셀 올려 적용]으로 넣습니다.\n"
                       "(시트 이름·칸 제목은 바꾸지 마세요)",
                  go=go_verify, over=verify_win, box=vbox("xl_down", "xl_up")),
 
@@ -888,6 +909,35 @@ class App:
                  text="누르면 홈넷 표준기안문이 자동으로 작성됩니다(작업 중 창이 뜹니다).\n"
                       "결재올림(상신)은 하지 않으니 브라우저에서 확인한 뒤 직접 올려 주세요. 이제 시작해 볼까요?",
                  go=go_write, box=lambda: widget_box(self.auto_btn)),
+
+            # ---- 새 공문 작성하기: 갱신계약 사전서류 제출 안내(영구임대)를 예로 (사용자 요청 2026-12-10) ----
+            dict(part=N, title="1. [새 공문 작성하기]",
+                 text="홈 화면 파란 배너의 [새 공문 작성하기]를 누릅니다.",
+                 go=go_home, box=lambda: canvas_box(self.landing, "new")),
+            dict(part=N, title="2. 서식 고르기",
+                 text="임대 분야에서 [갱신계약 사전서류 제출 안내(영구임대)]를 누릅니다.\n"
+                      "(국민임대 단지는 (국민임대) 서식을 고릅니다. 위 검색칸에 '사전서류'라고 쳐도 찾습니다)",
+                 go=go_picker, box=lambda: widget_box(self.picker)),
+            dict(part=N, title="3. 갱신대상 엑셀 넣기",
+                 text="WISE [갱신대상생성]에서 받은 엑셀을 [📎 갱신대상 엑셀 넣기]로 넣습니다(엑셀에 열어 두기만 해도 됩니다).\n"
+                      "→ 세대마다 '단지 동 호 입주자 귀하'로 수신자가 들어가고,\n"
+                      "   갱신월(갱신 후 임대시작일의 전달)이 자동으로 맞춰지며,\n"
+                      "   원본 엑셀은 열기 암호를 건 붙임 파일로 만들어 1안(내부결재)에 붙입니다.",
+                 go=go_renew, box=lambda: widget_box(getattr(self, "tut_renew_bar", None))),
+            dict(part=N, title="4. 붙임 한글파일 넣기",
+                 text="[한글파일 넣기]로 우리 단지에서 쓰던 '영구임대 갱신계약 사전 서류제출 안내문' 한글파일(.hwp·.hwpx)을\n"
+                      "처음 한 번만 넣습니다. 다음부터는 넣지 않아도 됩니다.\n"
+                      "→ 작성할 때마다 신청기간·제출기한·안내문 시행일·갱신월·절차표의 날짜만 이번 공문에 맞게 바꿔\n"
+                      "   1안에는 '붙임1 …', 안내문(2안)에는 '붙임 …' 이름으로 붙입니다.",
+                 go=go_renew, box=lambda: widget_box(getattr(self, "tut_hwp_bar", None))),
+            dict(part=N, title="5. 결과 확인",
+                 text="안내문시행일·제출기한·만료일 등 남은 날짜를 넣으면 아래에 결과가 바로 만들어집니다.\n"
+                      "· 1안: 갱신계약 사전서류 제출 안내(내부결재) — 붙임: 날짜 바뀐 한글 안내문 + 암호 건 갱신대상 엑셀\n"
+                      "· 2안: 세대별 안내문 — 수신자: 동·호 입주자 귀하, 붙임: 날짜 바뀐 한글 안내문",
+                 go=go_renew, box=lambda: widget_box(self.preview_box)),
+            dict(part=N, title="6. [홈넷에 자동 작성 ▶]",
+                 text="누르면 홈넷 표준기안문에 1안·2안 공문을 자동으로 작성해 줍니다.",
+                 go=go_renew, box=lambda: widget_box(self.auto_btn)),
 
             # ---- 품질평가서 작성: 메뉴 → ① 초안 → ② 폴더링 → ③ 한글파일 창을 차례로 직접 열어 짚는다 ----
             dict(part=Q, title="왼쪽 메뉴 [품질평가서 작성]",
@@ -3341,6 +3391,7 @@ class App:
         bar = tk.Frame(parent, background=UPLOAD_BG, highlightthickness=2, highlightbackground=UPLOAD_LINE,
                        padx=8, pady=6)
         bar.grid(row=row, column=0, columnspan=6, sticky="we", padx=8, pady=(6, 4))
+        self.tut_renew_bar = bar           # [사용 방법 → 새 공문 작성하기]가 짚는다
         top = tk.Frame(bar, background=UPLOAD_BG)
         top.pack(fill="x")
         ttk.Button(top, text="📎 갱신대상 엑셀 넣기", style="Accent.TButton",
@@ -3435,7 +3486,7 @@ class App:
 
     def _build_attach_hwp_row(self, parent, row: int, name: str) -> int:
         """'붙임한글: 이름' 서식: 한 줄 — 홈넷 작성 때 날짜를 채운 한글 안내문('이름.hwp')을 첨부파일로 올린다."""
-        self._help(f"붙임 한글: [한글파일 넣기]로 우리 단지에서 쓰는 '{name}' 한글 파일(.hwp)을 한 번 넣어 두면 "
+        self._help(f"붙임 한글: [한글파일 넣기]로 우리 단지에서 쓰는 '{name}' 한글 파일(.hwp·.hwpx)을 한 번 넣어 두면 "
                    "저장해 두었다가, 홈넷에 작성할 때마다 이번 갱신월·안내문시행일·제출기한으로 날짜만 바꿔 "
                    "1안과 안내문(2안)의 첨부파일로 올립니다. [열기]로 넣어 둔 파일을 한글에서 고칠 수 있습니다"
                    "(신청기간·제출기한·갱신월·절차표의 날짜는 단지마다 쓰는 모양 그대로 두면 "
@@ -3443,6 +3494,7 @@ class App:
         bar = tk.Frame(parent, background=UPLOAD_BG, highlightthickness=2, highlightbackground=UPLOAD_LINE,
                        padx=8, pady=5)
         bar.grid(row=row, column=0, columnspan=6, sticky="we", padx=8, pady=(2, 4))
+        self.tut_hwp_bar = bar             # [사용 방법 → 새 공문 작성하기]가 짚는다
         tk.Label(bar, text=f"📎 붙임 한글: {name}", background=UPLOAD_BG, foreground="#1a7f37",
                  font=FONT_B).pack(side="left")
         state = tk.Label(bar, background=UPLOAD_BG, font=FONT_B)
@@ -3452,28 +3504,45 @@ class App:
             if renewal_notice.has_template(name):
                 state.config(text="✅ 우리 단지 파일 저장됨 (날짜만 자동으로 바꿔 첨부)", foreground="#1a7f37")
             else:
-                state.config(text="아직 넣지 않았습니다 — 우리 단지 한글파일(.hwp)을 넣어 주세요", foreground="#b45309")
+                state.config(text="아직 넣지 않았습니다 — 우리 단지 한글파일(.hwp·.hwpx)을 넣어 주세요", foreground="#b45309")
 
         def put():
             path = filedialog.askopenfilename(
                 title=f"'{name}'으로 쓸 우리 단지 한글파일 고르기", parent=self.root,
                 initialdir=os.path.expanduser("~\\Desktop"),
-                filetypes=[("한글 문서", "*.hwp"), ("모든 파일", "*.*")])
+                filetypes=[("한글 문서", "*.hwp *.hwpx"), ("모든 파일", "*.*")])
             if not path:
                 return
             if renewal_notice.has_template(name) and not messagebox.askyesno(
                     "붙임 한글", "이미 넣어 둔 파일이 있습니다. 새 파일로 바꿀까요?", parent=self.root):
                 return
+            if path.lower().endswith(".hwpx"):     # 한글로 .hwp로 바꿔 넣는다(처음 한 번)
+                messagebox.showinfo("붙임 한글", ".hwpx 파일이라 한글 프로그램으로 .hwp로 바꿔 넣습니다(10초쯤).\n"
+                                    "한글에서 '접근 허용' 창이 뜨면 [모두 허용]을 눌러 주세요.", parent=self.root)
+                self.root.config(cursor="watch")
+                self.root.update()
             try:
                 saved = renewal_notice.install(path, name)
             except Exception as ex:
                 messagebox.showerror("붙임 한글", f"한글 파일을 넣지 못했습니다.\n{ex}", parent=self.root)
                 return
+            finally:
+                self.root.config(cursor="")
             self.log(f"붙임 한글: {os.path.basename(path)} → {saved} 에 저장했습니다(다음부터 날짜만 바꿔 첨부).")
             show()
-            messagebox.showinfo("붙임 한글", f"저장했습니다.\n{os.path.basename(path)}\n\n"
-                                          "앞으로 이 공문을 작성할 때마다 날짜만 바꿔 첨부파일로 올립니다.",
-                                parent=self.root)
+            try:                       # 넣자마자 날짜를 찾는지 알려 준다(못 찾으면 작성할 때까지 몰랐다, 2026-12-10)
+                found, warn = renewal_notice.check(name)
+                got = renewal_notice.summary(found)
+            except Exception as ex:
+                found, warn, got = {}, f"파일 안의 글자를 읽지 못했습니다({ex}).", ""
+            if warn:
+                messagebox.showwarning("붙임 한글", f"저장했습니다: {os.path.basename(path)}\n\n{warn}\n\n"
+                                       "[열기]로 파일의 날짜 부분을 확인해 주세요.", parent=self.root)
+            else:
+                messagebox.showinfo("붙임 한글", f"저장했습니다.\n{os.path.basename(path)}\n\n"
+                                              f"바꿀 날짜를 찾았습니다: {got}\n"
+                                              "앞으로 이 공문을 작성할 때마다 날짜만 바꿔 첨부파일로 올립니다.",
+                                    parent=self.root)
 
         def edit():
             path = renewal_notice.template_path(name)
@@ -4297,7 +4366,154 @@ class App:
         """바로가기 [유용한 기능]: 스캔파일 관리하기.
         (권리의무승계 서류 만들기는 2026-12-02 사용자 요청으로 뺌 — 나중에 길잡이 엑셀로 다시 만들 예정, _succession 코드는 남겨 둠)"""
         return self._choice_menu("유용한 기능", (
-            ("스캔파일 관리하기", "자동으로 PDF 비밀번호 걸기,\n자동으로 스캔 이미지 용량 줄이기", self._lock_dialog),))
+            ("스캔파일 관리하기", "자동으로 PDF 비밀번호 걸기,\n자동으로 스캔 이미지 용량 줄이기", self._lock_dialog),
+            ("신청서 작성", "WISE 수정계약서 PDF로\n보증금 감액·증액 반환 신청서 작성", self._application_dialog)))
+
+    # ================= 유용한 기능: 신청서 작성 (사용자 요청 2026-12-10) =================
+    def _application_sidebar(self, win, kind, menu):
+        """WISE 왼쪽 메뉴처럼: ⊙ 큰 분류(눌러 접기·펴기) → 초록 '− 묶음' → 테두리 상자 안 'ㄴ 신청서'."""
+        HEAD_BG, HEAD_FG, LINE = "#e3e9f1", "#22344a", "#9fb0c4"
+        GREEN, BOX_LINE, PICK_BG = "#2e7d1f", "#7ab55c", "#dbeafe"
+        side = tk.Frame(win, bg="#f4f6f9", width=230, padx=6, pady=8)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        items = {}
+
+        def mark(*_):
+            for f, lab in items.items():
+                on = f == kind.get()
+                lab.config(bg=PICK_BG if on else "white", fg="#1d4ed8" if on else "#222",
+                           font=FONT_B if on else FONT)
+        for title, groups in menu:
+            head = tk.Frame(side, bg=HEAD_BG, highlightthickness=1, highlightbackground=LINE, cursor="hand2")
+            head.pack(fill="x", pady=(0, 4))
+            icon = tk.Label(head, text="▼", bg=HEAD_BG, fg="#5b6b80", font=FONT)
+            icon.pack(side="left", padx=(8, 4), pady=5)
+            tk.Label(head, text=title, bg=HEAD_BG, fg=HEAD_FG, font=FONT_B).pack(side="left", pady=5)
+            inner = tk.Frame(side, bg="#f4f6f9")
+            inner.pack(fill="x", pady=(0, 6))
+            for gname, forms in groups:
+                tk.Label(inner, text="− " + gname, bg="#f4f6f9", fg=GREEN, font=FONT_B).pack(anchor="w", padx=4, pady=(2, 3))
+                box = tk.Frame(inner, bg="white", highlightthickness=1, highlightbackground=BOX_LINE, padx=4, pady=4)
+                box.pack(fill="x", padx=(2, 0))
+                for f, short in forms:
+                    lab = tk.Label(box, text="ㄴ " + short, bg="white", anchor="w", cursor="hand2", padx=4, pady=6)
+                    lab.pack(fill="x")
+                    lab.bind("<Button-1>", lambda _e, f=f: kind.set(f))
+                    items[f] = lab
+
+            def toggle(_e=None, inner=inner, icon=icon, head=head):
+                if inner.winfo_ismapped():
+                    inner.pack_forget(); icon.config(text="▶")
+                else:
+                    inner.pack(fill="x", pady=(0, 6), after=head); icon.config(text="▼")
+            for w in (head, *head.winfo_children()):
+                w.bind("<Button-1>", toggle)
+        kind.trace_add("write", mark)
+        mark()
+
+    def _application_dialog(self):
+        """WISE 임대차 수정계약서 PDF → 표준서식 신청서 3가지 중 하나를 채워 한글 파일로 만들고 인쇄한다.
+        고객 정보는 저장하지 않는다(만든 파일은 윈도 임시 폴더)."""
+        import application_form as af
+        win = getattr(self, "_app_win", None)
+        if win is not None and win.winfo_exists():
+            win.deiconify(); win.lift(); win.focus_force()
+            return
+        win = tk.Toplevel(self.root)
+        self._app_win = win
+        win.title("신청서 작성")
+        win.transient(self.root)
+        kind = tk.StringVar(value=af.REDUCE)
+        self._application_sidebar(win, kind, af.MENU)
+        body = ttk.Frame(win, padding=14)
+        body.pack(side="left", fill="both", expand=True)
+        ttk.Label(body, textvariable=kind, font=FONT_B).pack(anchor="w")
+        ttk.Label(body, text="WISE에서 출력한 임대차 수정계약서 PDF를 넣으면 내용을 읽어 신청서를 채웁니다. "
+                             "칸은 고칠 수 있고, [한글파일로 열기]를 누르면 한글에서 열립니다(인쇄는 한글에서).",
+                  foreground="#555", wraplength=640).pack(anchor="w", pady=(2, 8))
+        top = ttk.Frame(body)
+        top.pack(fill="x")
+        src = tk.StringVar(value="아직 넣지 않았습니다")
+        ttk.Button(top, text="📎 수정계약서 PDF 넣기", style="Accent.TButton",
+                   command=lambda: pick()).pack(side="left")
+        ttk.Label(top, textvariable=src, foreground="#1a7f37", font=FONT_B).pack(side="left", padx=10)
+        kind.trace_add("write", lambda *_: fill())
+        warn = ttk.Label(body, foreground="#b45309", wraplength=640, justify="left")
+        warn.pack(anchor="w")
+        grid = ttk.Frame(body)
+        grid.pack(fill="both", expand=True, pady=(6, 8))
+        state = {"c": None, "vars": {}}
+        cv = self._complex_values()
+
+        def fill():
+            for w in grid.winfo_children():
+                w.destroy()
+            state["vars"] = {}
+            c = state["c"]
+            if c is None:
+                ttk.Label(grid, text="수정계약서 PDF를 먼저 넣어 주세요.", foreground="#777").grid(row=0, column=0, sticky="w")
+                return
+            form = kind.get()
+            vals = af.values(c, form, cv.get("단지명", ""), cv.get("관리소명", ""))
+            warn.config(text="\n".join("⚠ " + p for p in af.problems(c, form)))
+            items = af.fields(form)
+            half = (len(items) + 1) // 2
+            for i, (key, label) in enumerate(items):
+                r, col = (i, 0) if i < half else (i - half, 2)
+                ttk.Label(grid, text=label).grid(row=r, column=col, sticky="e", padx=(8, 4), pady=1)
+                var = tk.StringVar(value=vals.get(key, ""))
+                ttk.Entry(grid, textvariable=var, width=34 if key == "계약기간" else 22).grid(
+                    row=r, column=col + 1, sticky="w", pady=1)
+                state["vars"][key] = var
+
+        def pick():
+            path = filedialog.askopenfilename(parent=win, title="WISE 임대차 수정계약서 PDF 고르기",
+                                              initialdir=os.path.join(os.path.expanduser("~"), "Desktop"),
+                                              filetypes=[("PDF", "*.pdf")])
+            if not path:
+                return
+            try:
+                c = af.read_contract(path)
+            except af.ContractError as ex:
+                messagebox.showwarning("신청서 작성", str(ex), parent=win)
+                return
+            except Exception as ex:
+                messagebox.showerror("신청서 작성", f"수정계약서를 읽지 못했습니다.\n{type(ex).__name__}: {ex}", parent=win)
+                return
+            state["c"] = c
+            src.set(f"{os.path.basename(path)} — {c.dong}동 {c.ho}호 {c.name} (표 {len(c.rows)}줄)")
+            kind.set(af.guess_form(c))       # trace → fill()
+
+        def make(printing: bool):
+            if state["c"] is None:
+                messagebox.showwarning("신청서 작성", "수정계약서 PDF를 먼저 넣어 주세요.", parent=win)
+                return
+            form = kind.get()
+            vals = {k: v.get() for k, v in state["vars"].items()}
+            try:
+                path = af.make(form, vals, os.path.join(pii_guard.temp_dir(), "신청서"))
+            except Exception as ex:
+                messagebox.showerror("신청서 작성", f"신청서를 만들지 못했습니다.\n{ex}", parent=win)
+                return
+            self.log(f"신청서를 만들었습니다: {os.path.basename(path)}")
+            if printing:
+                try:
+                    af.print_file(path)
+                except OSError as ex:
+                    messagebox.showwarning("신청서 작성", f"바로 인쇄하지 못했습니다({ex}).\n한글에서 열어 인쇄해 주세요.",
+                                           parent=win)
+                    os.startfile(path)
+                    return
+                messagebox.showinfo("신청서 작성", f"{form}을(를) 기본 프린터로 인쇄했습니다.", parent=win)
+            else:
+                os.startfile(path)
+
+        fill()
+        btns = ttk.Frame(body)
+        btns.pack(fill="x")
+        ttk.Button(btns, text="📄 한글파일로 열기", style="Accent.TButton", command=lambda: make(False)).pack(side="right")
+        ttk.Button(btns, text="닫기", command=win.destroy).pack(side="left")
 
     QUALITY_APP_KEYS = ("quality_xlsx", "quality_prev_xlsx", "quality_ledger_year", "quality_extra_xlsx_list",
                         "quality_my_items", "file_pws", "quality_chief", "wise_complex", "wise_basic_complexes")
@@ -4675,7 +4891,8 @@ class App:
 
     # ================= 건의사항 제출(홈넷 사내메일, 사용자 요청 2026-12-09) =================
     def _suggest(self):
-        """홈 [건의사항 제출]: 분야를 고르고 내용을 적으면 그 분야 담당자에게 홈넷 사내메일로 보낸다."""
+        """홈 [건의사항 제출]: 내용을 적으면 KODAS 담당자 모두(homnet_mail.SUGGEST_TO)에게 홈넷 사내메일로 보낸다.
+        분야 고르기·받는 사람 이름은 화면에 두지 않는다(사용자 요청 2026-12-10)."""
         import homnet_mail
         win = getattr(self, "_suggest_win", None)
         if win is not None and win.winfo_exists():
@@ -4689,14 +4906,8 @@ class App:
         body = ttk.Frame(win, padding=16)
         body.pack(fill="both", expand=True)
         ttk.Label(body, text="KODAS 건의사항", font=FONT_B).pack(anchor="w")
-        ttk.Label(body, text="분야를 고르고 내용을 적어 [보내기]를 누르면 그 분야 담당자에게 홈넷 사내메일로 보냅니다.",
+        ttk.Label(body, text="내용을 적어 [보내기]를 누르면 KODAS 담당자에게 홈넷 사내메일로 보냅니다.",
                   foreground="#555").pack(anchor="w", pady=(2, 10))
-        kind = tk.StringVar(value="임대")
-        row = ttk.Frame(body)
-        row.pack(anchor="w", pady=(0, 8))
-        ttk.Label(row, text="분야", font=FONT_B).pack(side="left", padx=(0, 10))
-        for k, (name, _uid) in homnet_mail.SUGGEST_TO.items():
-            ttk.Radiobutton(row, text=f"{k}({name})", value=k, variable=kind).pack(side="left", padx=(0, 10))
         trow = ttk.Frame(body)
         trow.pack(fill="x", pady=(0, 6))
         ttk.Label(trow, text="제목", font=FONT_B).pack(side="left", padx=(0, 10))
@@ -4761,17 +4972,15 @@ class App:
                 messagebox.showwarning("건의사항 제출", "건의 내용을 적어 주세요.", parent=win)
                 text.focus_set()
                 return
-            k = kind.get()
-            name, uid = homnet_mail.SUGGEST_TO[k]
             head = title_e.get().strip() or msg.splitlines()[0][:30]
-            title = f"[KODAS 건의사항] {k} - {head}"
+            title = f"[KODAS 건의사항] {head}"
             who = " · ".join(x for x in (self.cfg.get("단지명", ""), self.cfg.get("담당자", "")) if x)
             mail = f"{msg}\n\n-----\n보낸 곳: {who or '-'}\nKODAS {VERSION}"
             if sum(os.path.getsize(f) for f in files) > 30_000_000:
                 messagebox.showwarning("건의사항 제출", "첨부파일이 30MB를 넘습니다. 몇 개 빼 주세요.", parent=win)
                 return
             att = f"\n첨부: {len(files)}개" if files else ""
-            if not messagebox.askyesno("건의사항 제출", f"{k} 담당 {name} 님에게 홈넷 사내메일로 보낼까요?\n\n제목: {title}{att}",
+            if not messagebox.askyesno("건의사항 제출", f"KODAS 담당자에게 홈넷 사내메일로 보낼까요?\n\n제목: {title}{att}",
                                        parent=win):
                 return
             send_btn.state(["disabled"])
@@ -4780,7 +4989,7 @@ class App:
             def ok(_r):
                 if win.winfo_exists():
                     win.destroy()
-                messagebox.showinfo("건의사항 제출", f"{name} 님에게 건의사항을 보냈습니다. 감사합니다!")
+                messagebox.showinfo("건의사항 제출", "건의사항을 보냈습니다. 감사합니다!")
 
             def err(ex):
                 if win.winfo_exists():
@@ -4788,7 +4997,10 @@ class App:
                     status.config(text="")
                 messagebox.showerror("건의사항 제출", f"보내지 못했습니다.\n{ex}", parent=win if win.winfo_exists() else None)
 
-            self._quality_homnet(lambda drv, log: homnet_mail.send_mail(drv, name, uid, title, mail, log, attachments=list(files)), ok, err)
+            def job(drv, log):           # 담당자마다 한 통씩(받는 사람 한 명 넣기는 확인된 방식이라 그대로 쓴다)
+                for name, uid in homnet_mail.SUGGEST_TO:
+                    homnet_mail.send_mail(drv, name, uid, title, mail, log, attachments=list(files))
+            self._quality_homnet(job, ok, err)
 
         send_btn = ttk.Button(btns, text="보내기", style="Accent.TButton", command=send)
         send_btn.pack(side="right")
@@ -4820,7 +5032,11 @@ class App:
     # ================= 나의 공문 업로드 (PDF → 서식) =================
     def _import_pdf(self):
         """[나의 공문 업로드]: 고른 공문 PDF를 서식으로 만들어 서식 목록에 넣는다(서식 폴더 '수집한 서식')."""
-        if not messagebox.askokcancel("나의 공문 업로드", "업로드하고 싶은 공문을 PDF 파일로 저장하여 업로드해 주세요.\n\n"
+        if not messagebox.askokcancel("나의 공문 업로드",
+                                      "홈넷에서 내가 자주 쓰는 공문이 있다면 PDF 파일로 저장하여 업로드해 주세요.\n\n"
+                                      "업로드한 공문은 KODAS 서식이 되어\n"
+                                      "· [새 공문 작성하기] → '기타 공문'의 '나의 업로드 공문'에서 보고 작성하고\n"
+                                      "· [나의 공문 작성] → [➕ 공문 넣기]로 내 공문 목록에 넣어 관리할 수 있습니다.\n\n"
                                       "[확인]을 누르면 PDF 파일을 고르는 창이 열립니다(여러 개 가능).",
                                       parent=self.root):
             return
@@ -5245,6 +5461,15 @@ class App:
             "붙임 파일을 넣고 [결재올림]은 직접 누릅니다.",
             "제출기한·계약기간처럼 꼭 지켜야 하는 날짜는 본문에 빨간 글씨로 들어갑니다(내부결재는 검은 글씨).",
             "공문마다 넣는 법은 공문 작성 화면 오른쪽 위 [ⓘ 도움말]에 있습니다.")),
+        ("새 공문 작성하기 — 예) 갱신계약 사전서류 제출 안내(영구임대)", (
+            "① 홈 화면의 [새 공문 작성하기]를 누르고, 임대 분야에서 [갱신계약 사전서류 제출 안내(영구임대)]를 누릅니다.",
+            "② [📎 갱신대상 엑셀 넣기]로 WISE [갱신대상생성]에서 받은 엑셀을 넣습니다. 세대마다 '단지 동 호 입주자 귀하'로 "
+            "수신자가 들어가고, 갱신월이 자동으로 맞춰지며, 원본 엑셀은 열기 암호를 건 붙임 파일로 1안에 붙습니다.",
+            "③ [한글파일 넣기]로 우리 단지에서 쓰던 영구임대 갱신계약 사전 서류제출 안내문 한글파일(.hwp·.hwpx)을 처음 한 번만 넣습니다. "
+            "작성할 때마다 신청기간·제출기한·안내문 시행일·갱신월·절차표 날짜만 이번 공문에 맞게 바꿔 붙입니다.",
+            "④ 결과: 1안 내부결재(붙임: 날짜 바뀐 한글 안내문 + 암호 건 갱신대상 엑셀)와 2안 세대별 안내문"
+            "(수신자: 동·호 입주자 귀하, 붙임: 날짜 바뀐 한글 안내문)이 만들어집니다.",
+            "⑤ [홈넷에 자동 작성 ▶]을 누르면 공문을 자동으로 작성해 줍니다.")),
         ("나의 공문 작성 (왼쪽 메뉴 ★)", (
             "[➕ 공문 넣기]로 내 업무 공문만 골라 구분(일반·매월·분기별·정해진 달)을 정해 넣습니다. 업로드한 PDF 공문은 맨 위에 있습니다.",
             "◀ ▶ 와 [이번 달]로 달을 바꾸며 그 달에 쓴 공문을 체크합니다. '끝낸 공문 숨기기'를 켜면 체크한 공문은 숨습니다.",
@@ -5260,7 +5485,7 @@ class App:
             "바로가기 [임대 담당자 업무기록]을 누르고 [자격검증 기록]과 [예비입주자 관리] 중에서 고릅니다.",
             "자격검증 기록: 갱신계약·주택정기·명의변경 주민등록 검증결과를 표로 적습니다. 칸을 두 번 누르거나 바로 글자를 치면 고치고, "
             "Enter·Tab으로 저장하며 옮겨 갑니다. [＋ 행 추가]·[행 삭제]로 줄을 늘리고 지웁니다.",
-            "[⬇ 엑셀로 받기]로 엑셀 파일로 받고, 고친 엑셀은 [⬆ 엑셀 올려 적용]으로 다시 넣습니다(시트 이름·칸 제목은 바꾸지 마세요).",
+            "[⬇ 양식 내려받기]로 빈 엑셀 양식을 받아 적고, [⬆ 엑셀 올려 적용]으로 넣습니다(시트 이름·칸 제목은 바꾸지 마세요).",
             "갱신계약은 요청일부터 7일 안에 범정부 송신을 적지 않았거나, 송신한 뒤 조사완료일이 비어 있으면(송신 40일 뒤가 예상일) 홈 [이달의 업무]에 나옵니다. 날짜를 적으면 사라집니다.",
             "기록한 차수·요청일·요청건수는 갱신계약·주택소유 정기검색 공문을 쓸 때 자동으로 들어갑니다.",
             "예비입주자 관리: 해약·명도한 세대에 예비자를 안내하고 계약·입주까지 적는 표입니다. 칸을 누르면 바로 적고 저장됩니다. "

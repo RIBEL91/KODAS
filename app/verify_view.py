@@ -83,7 +83,7 @@ class VerifyDialog(tk.Toplevel):
                   foreground=ui_kit.SUB).pack(side="left", padx=12)
         self.xl_up = ttk.Button(top, text="⬆ 엑셀 올려 적용", command=self._import_xlsx)
         self.xl_up.pack(side="right")
-        self.xl_down = ttk.Button(top, text="⬇ 엑셀로 받기", command=self._export_xlsx)
+        self.xl_down = ttk.Button(top, text="⬇ 양식 내려받기", command=self._export_xlsx)
         self.xl_down.pack(side="right", padx=(0, 6))
         self.add_btns = []               # 탭마다 [＋ 행 추가](튜토리얼이 가리킨다)
         # 소명안내를 체크하면 소명완료일 = 오늘 + 소명기간(일)
@@ -985,24 +985,24 @@ class VerifyDialog(tk.Toplevel):
             return False
         return True
 
-    def _export_xlsx(self, tries: int = 0):
-        if not self._wait_saved(self._export_xlsx, tries):
-            return
+    def _export_xlsx(self):
+        """[양식 내려받기]: 기록 없이 시트·칸 제목만 있는 빈 양식(사용자 요청 2026-12-10, 예전 [엑셀로 받기])."""
         from tkinter import filedialog
         path = filedialog.asksaveasfilename(
-            parent=self, title="자격검증 기록을 엑셀로 받기", defaultextension=".xlsx",
+            parent=self, title="자격검증 기록 양식 내려받기", defaultextension=".xlsx",
             initialdir=os.path.join(os.path.expanduser("~"), "Desktop"),
-            initialfile=f"자격검증기록({self.kind})_{vl.dt.date.today():%Y%m%d}.xlsx", filetypes=[("엑셀 파일", "*.xlsx")])
+            initialfile=f"자격검증기록_양식({self.kind}).xlsx", filetypes=[("엑셀 파일", "*.xlsx")])
         if not path:
             return
-        self._set_status("엑셀로 쓰는 중…")
-
-        def done(n):
-            self._set_status(f"✅ 기록 {n}줄을 엑셀로 받았습니다 — {path}")
-            if messagebox.askyesno("엑셀로 받기", f"기록 {n}줄을 저장했습니다.\n{path}\n\n지금 열어 볼까요?", parent=self):
-                os.startfile(path)
-        kind = self.kind
-        self._run(lambda: vl.store_export_xlsx(path, kind), done)
+        try:
+            vl.store_export_xlsx(path, self.kind, blank=True)
+        except Exception as ex:
+            messagebox.showerror("양식 내려받기", f"저장하지 못했습니다(파일이 열려 있으면 닫아 주세요).\n{ex}", parent=self)
+            return
+        self._set_status(f"✅ 양식을 받았습니다 — {path}")
+        if messagebox.askyesno("양식 내려받기", f"양식을 저장했습니다.\n{path}\n\n"
+                               "5줄부터 한 줄에 한 건씩 적은 뒤 [⬆ 엑셀 올려 적용]으로 올리세요.\n지금 열어 볼까요?", parent=self):
+            os.startfile(path)
 
     def _import_xlsx(self, tries: int = 0, path: str = ""):
         if not path:

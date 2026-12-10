@@ -110,7 +110,7 @@ def test_hwp_html_uses_para_marks_not_css_margins():
 def test_bundled_templates_all_render():
     items, errors = dtpl.load_all(paths.template_dir())
     assert not errors
-    assert len([t for t in items if t.file_name[:2].isdigit()]) == 33    # 임대 서식(오영철, 37·38·39·40번 국민임대 심사결과·소명결과, 36번 중복입주 결과 보고·35번 예비입주자 모집 공고·34번 갱신계약 완료 보고·33번 국민임대 계약체결 안내 포함)
+    assert len([t for t in items if t.file_name[:2].isdigit()]) == 34    # 임대 서식(오영철, 37·38·39·40번 국민임대 심사결과·소명결과, 36번 중복입주 결과 보고·35번 예비입주자 모집 공고·34번 갱신계약 완료 보고·33번 국민임대 계약체결 안내 포함)
     assert len([t for t in items if t.file_name.startswith(("월별", "주별"))]) == 62   # 관리업무 서식(ai3, 월별19·55 뺌)
     import complex_info
     sample = {"관리소명": "광주우산3관리소", "단지명": "광주우산3", "단지약칭": "우산3", "공급유형": "영구임대",
@@ -189,12 +189,12 @@ def test_cycle_header(tmp_path):
     assert dtpl.parse("제목: 가\n---\n본문").cycle == "수시"
     items, _ = dtpl.load_all(paths.template_dir())
     monthly = {x.file_name[:2]: x for x in items if x.cycle == "매월" and x.file_name[:2].isdigit()}
-    assert sorted(monthly) == ["05", "06", "07", "08", "14", "15", "16", "18", "24", "25", "26", "31", "32", "34", "37", "38", "39", "40"]
+    assert sorted(monthly) == ["05", "06", "07", "08", "14", "15", "16", "18", "24", "25", "26", "31", "32", "34", "37", "38", "39", "40", "41"]
     bundles = {}
     for no, x in sorted(monthly.items(), key=lambda it: it[1].sort_key):
         bundles.setdefault(x.bundle, []).append(no)
     assert bundles == {"갱신계약": ["05", "08", "39", "14", "06", "37", "38", "40", "16", "34", "18", "24", "26", "25"], "주택소유 정기": ["31", "32"],
-                       "임대조건 신고": ["15"], "예비입주자 순위안내": ["07"]}
+                       "임대조건 신고": ["15"], "예비입주자": ["07", "41"]}
     assert dtpl.parse(dtpl.dump(monthly["31"])).bundle == "주택소유 정기"
     others = {}
     for x in items:

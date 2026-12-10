@@ -80,13 +80,39 @@ def has_template(name: str = NAME) -> bool:
     return os.path.isfile(template_path(name))
 
 
+def to_hwp(src: str, folder: str) -> str:
+    """.hwpx 등 다른 한글 형식을 한글 프로그램으로 열어 .hwp로 저장한다(요즘 한글은 기본이 .hwpx, 2026-12-10).
+    돌려주는 값: folder에 만든 .hwp 경로."""
+    import hwp_report
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, os.path.splitext(os.path.basename(src))[0] + EXT)
+    h = hwp_report.Hwp()
+    try:
+        if not h.h.Open(os.path.abspath(src), "", "forceopen:true"):
+            raise ValueError("한글에서 파일을 열지 못했습니다.")
+        h.h.SaveAs(out, "HWP", "")
+    finally:
+        h.quit()
+    if not os.path.isfile(out):
+        raise ValueError("한글(.hwp) 파일로 바꾸지 못했습니다.\n한글에서 '다른 이름으로 저장' → 한글 문서(*.hwp)로 저장해 넣어 주세요.")
+    return out
+
+
 def install(src: str, name: str = NAME) -> str:
-    """고른 한글 파일(.hwp)을 이 서식의 단지 파일로 저장한다(전 파일은 덮는다). 돌려주는 값: 저장한 경로."""
+    """고른 한글 파일을 이 서식의 단지 파일(.hwp)로 저장한다(전 파일은 덮는다). .hwpx면 한글로 .hwp로 바꿔 넣는다.
+    돌려주는 값: 저장한 경로."""
     import olefile
     import hwp_fill
-    if not src.lower().endswith(EXT) or not olefile.isOleFile(src):
-        raise ValueError("한글(.hwp) 파일만 넣을 수 있습니다.\n"
-                         "(.hwpx이면 한글에서 '다른 이름으로 저장' → 한글 문서(*.hwp)로 저장해 주세요.)")
+    if not olefile.isOleFile(src):            # .hwpx(요즘 한글 기본 저장 형식, 압축 파일)
+        import zipfile
+        if not (src.lower().endswith(".hwpx") and zipfile.is_zipfile(src)):
+            raise ValueError("한글 파일(.hwp·.hwpx)만 넣을 수 있습니다.")
+        import pii_guard
+        try:
+            src = to_hwp(src, os.path.join(pii_guard.temp_dir(), "붙임한글변환"))
+        except Exception as ex:
+            raise ValueError(f".hwpx 파일을 .hwp로 바꾸지 못했습니다({ex}).\n"
+                             "한글에서 '다른 이름으로 저장' → 한글 문서(*.hwp)로 저장해 넣어 주세요.") from ex
     with olefile.OleFileIO(src) as ole:      # 암호·배포용 문서는 본문이 잠겨 있어 글자를 찾을 수 없다
         flags = ole.openstream("FileHeader").read()[36] if ole.exists("FileHeader") else 0
     if flags & 0b110:
@@ -98,6 +124,19 @@ def install(src: str, name: str = NAME) -> str:
     if os.path.abspath(src) != os.path.abspath(out):
         shutil.copy2(src, out)
     return out
+
+
+def check(name: str = NAME, today: dt.date | None = None) -> tuple[dict, str]:
+    """넣어 둔 파일에서 날짜를 얼마나 찾는지 미리 본다(넣을 때 바로 알려 주려고, 2026-12-10).
+    돌려주는 값: (찾은 곳 수 = editor의 found, 물어볼 글 = warning)."""
+    import hwp_fill
+    today = today or dt.date.today()
+    g = _month(_ym(today) + 6)
+    texts = hwp_fill.texts(template_path(name))
+    edit, found = editor(texts, {"갱신월": g, "안내문시행일": today, "제출기한": today + dt.timedelta(days=14)}, today)
+    for t in texts:
+        edit(t)
+    return found, warning(found)
 
 
 def notice_name(name: str = NAME) -> str:
