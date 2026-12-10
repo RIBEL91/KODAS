@@ -11,6 +11,7 @@
 """
 import json
 import os
+import safe_io
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -772,4 +773,4 @@ def save_store(folder: str, data: dict) -> None:
     tmp = os.path.join(folder, STORE + ".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({k: v for k, v in data.items() if not _empty(v)}, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, os.path.join(folder, STORE))
+    safe_io.replace(tmp, os.path.join(folder, STORE))

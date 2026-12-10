@@ -254,3 +254,35 @@ def test_export_xlsx_permanent(tmp_path, monkeypatch):
     out = tmp_path / "영구.xlsx"
     assert vl.store_export_xlsx(str(out), kind) >= 0
     assert load_workbook(out).sheetnames
+
+
+def test_permanent_pair_merged_and_reimport(tmp_path, monkeypatch):
+    """영구임대 수급자·비수급자 두 줄: 받은 엑셀에서 입주자격검색·요청일·차수는 한 칸(합침),
+    아랫칸이 빈 채로 올려도 윗줄 값을 이어받아 그대로 돌아온다(2026-12-10)."""
+    import paths
+    from openpyxl import load_workbook
+    monkeypatch.setattr(vl, "store_path", lambda kind="": str(tmp_path / "기록.json"))
+    monkeypatch.setattr(paths, "sub_dir", lambda *a: str(tmp_path))
+    kind = vl.PERM
+    data = vl.store_load(kind)
+    d = dt.date
+    data[vl.RENEW.key] = [
+        {"입주자격검색": "26-12월", vl.GRADE: "수급자", "요청일": d(2026, 12, 8), "차수": 15, "세대주": 1},
+        {"입주자격검색": "26-12월", vl.GRADE: "비수급자", "요청일": d(2026, 12, 8), "차수": 15, "세대주": 11},
+        {"입주자격검색": "27-1월", vl.GRADE: "수급자"},
+        {"입주자격검색": "27-1월", vl.GRADE: "비수급자"}]
+    vl.store_save(data, kind)
+    out = tmp_path / "영구.xlsx"
+    vl.store_export_xlsx(str(out), kind)
+    wb = load_workbook(out)
+    ws = wb[vl.RENEW_PERM.name[:31]]
+    merged = {str(m) for m in ws.merged_cells.ranges}
+    assert "B5:B6" in merged and "D5:D6" in merged and "B7:B8" in merged     # 입주자격검색·요청일
+    ws.cell(7, vl.FIRST_COL + 2).value = "2027. 1. 6."                        # 새 달 요청일은 (합친) 윗칸에만
+    wb.save(out)
+    vl.store_import_xlsx(str(out), kind)
+    rows = vl.store_load(kind)[vl.RENEW.key]
+    assert len(rows) == 4
+    assert [r[vl.GRADE] for r in rows] == ["수급자", "비수급자"] * 2
+    assert rows[1]["입주자격검색"] == "26-12월" and rows[1]["요청일"] == d(2026, 12, 8) and rows[1]["세대주"] == 11
+    assert rows[3]["입주자격검색"] == "27-1월" and rows[3]["요청일"] == d(2027, 1, 6)

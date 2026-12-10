@@ -8,6 +8,7 @@ import calendar
 import datetime as dt
 import json
 import os
+import safe_io
 import re
 from dataclasses import dataclass
 
@@ -310,7 +311,7 @@ def save(rows: list[dict], path: str = "") -> None:
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"줄": out}, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    safe_io.replace(tmp, path)
 
 
 def backup() -> str:

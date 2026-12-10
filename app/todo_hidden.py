@@ -7,6 +7,7 @@
 import datetime as dt
 import json
 import os
+import safe_io
 
 STORE_NAME = "이달의업무_숨김.json"
 KEEP_DAYS = 400               # 이보다 오래 지난 기한은 지운다(홈에 다시 나올 일이 없는 것)
@@ -52,5 +53,5 @@ def set_hidden(item: dict, on: bool, path: str = "", today: dt.date | None = Non
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    safe_io.replace(tmp, path)
     item["hidden"] = on

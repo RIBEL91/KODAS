@@ -10,6 +10,7 @@
 """
 import hashlib
 import os
+import safe_io
 import re
 import time
 
@@ -1347,7 +1348,7 @@ def save_progress(out_dir: str, state: dict) -> None:
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, path)
+        safe_io.replace(tmp, path)
     except OSError:
         pass
 

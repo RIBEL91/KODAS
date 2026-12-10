@@ -986,22 +986,24 @@ class VerifyDialog(tk.Toplevel):
         return True
 
     def _export_xlsx(self):
-        """[양식 내려받기]: 기록 없이 시트·칸 제목만 있는 빈 양식(사용자 요청 2026-12-10, 예전 [엑셀로 받기])."""
+        """[양식 내려받기]: 지금까지 적은 기록이 들어 있는 양식(사용자 요청 2026-12-10 — 처음엔 빈 양식이었다가
+        '기존에 사용했던 기록도 같이'). 올려 적용은 시트를 통째로 바꾸므로 기록이 든 파일을 고쳐 올리는 게 맞다."""
         from tkinter import filedialog
         path = filedialog.asksaveasfilename(
             parent=self, title="자격검증 기록 양식 내려받기", defaultextension=".xlsx",
             initialdir=os.path.join(os.path.expanduser("~"), "Desktop"),
-            initialfile=f"자격검증기록_양식({self.kind}).xlsx", filetypes=[("엑셀 파일", "*.xlsx")])
+            initialfile=f"자격검증기록({self.kind})_{dt.date.today():%Y%m%d}.xlsx", filetypes=[("엑셀 파일", "*.xlsx")])
         if not path:
             return
         try:
-            vl.store_export_xlsx(path, self.kind, blank=True)
+            n = vl.store_export_xlsx(path, self.kind)
         except Exception as ex:
             messagebox.showerror("양식 내려받기", f"저장하지 못했습니다(파일이 열려 있으면 닫아 주세요).\n{ex}", parent=self)
             return
-        self._set_status(f"✅ 양식을 받았습니다 — {path}")
-        if messagebox.askyesno("양식 내려받기", f"양식을 저장했습니다.\n{path}\n\n"
-                               "5줄부터 한 줄에 한 건씩 적은 뒤 [⬆ 엑셀 올려 적용]으로 올리세요.\n지금 열어 볼까요?", parent=self):
+        self._set_status(f"✅ 기록 {n}줄이 든 양식을 받았습니다 — {path}")
+        if messagebox.askyesno("양식 내려받기", f"지금까지의 기록 {n}줄이 들어 있는 양식을 저장했습니다.\n{path}\n\n"
+                               "고치거나 아래에 새 줄을 적은 뒤 [⬆ 엑셀 올려 적용]으로 올리세요.\n"
+                               "(올리면 파일 내용으로 바뀌니 기존 줄은 지우지 마세요)\n지금 열어 볼까요?", parent=self):
             os.startfile(path)
 
     def _import_xlsx(self, tries: int = 0, path: str = ""):

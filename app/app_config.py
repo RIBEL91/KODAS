@@ -13,6 +13,7 @@ import base64
 import hashlib
 import json
 import os
+import safe_io
 import sys
 import tempfile
 import winreg
@@ -122,7 +123,7 @@ class ConfigStore:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=4)
-            os.replace(tmp_path, self.path)
+            safe_io.replace(tmp_path, self.path)
         except BaseException:
             try:
                 os.unlink(tmp_path)

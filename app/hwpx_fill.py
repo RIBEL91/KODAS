@@ -5,6 +5,7 @@ HWPX는 zip 안의 XML(Contents/section*.xml 등)이다. 글자 '{이름}'을 �
 양식을 한글에서 고칠 때 {칸} 글자는 지우지 말고 그대로 두면 다음 달에도 채워진다.
 """
 import os
+import safe_io
 import re
 import zipfile
 from xml.sax.saxutils import escape
@@ -30,7 +31,7 @@ def fill(src: str, out: str, values: dict) -> list[str]:
                 data = text.encode("utf-8")
             # mimetype은 압축하지 않고 맨 앞에 둔다(HWPX/ODF 규칙) — 원래 압축 방식을 그대로 쓴다
             zout.writestr(item, data, compress_type=item.compress_type)
-    os.replace(tmp, out)
+    safe_io.replace(tmp, out)
     return sorted(left)
 
 

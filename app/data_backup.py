@@ -10,6 +10,7 @@ zip 파일 하나로 묶어 내려받고, 그 파일을 다른 PC(또는 새 KOD
 import datetime as dt
 import json
 import os
+import safe_io
 import shutil
 import zipfile
 
@@ -69,7 +70,7 @@ def export_zip(dst: str) -> int:
                 n += 1
         z.writestr(MARK, json.dumps({"made": dt.datetime.now().isoformat(timespec="seconds"),
                                      "files": n}, ensure_ascii=False, indent=1))
-    os.replace(tmp, dst)
+    safe_io.replace(tmp, dst)
     return n
 
 

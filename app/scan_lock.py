@@ -13,6 +13,7 @@
 - 원본은 처리한 파일로 바꿔치기한다.
 """
 import os
+import safe_io
 import re
 import threading
 
@@ -29,7 +30,7 @@ def is_encrypted(path: str) -> bool:
 
 def _replace(tmp: str, path: str) -> None:
     try:
-        os.replace(tmp, path)
+        safe_io.replace(tmp, path)
     except OSError:
         try:
             os.remove(tmp)

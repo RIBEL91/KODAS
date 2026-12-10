@@ -14,6 +14,7 @@ import calendar
 import datetime as dt
 import json
 import os
+import safe_io
 import re
 import uuid
 
@@ -64,7 +65,7 @@ def save_boards(boards: list[dict]) -> None:
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"boards": boards}, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    safe_io.replace(tmp, path)
 
 
 def new_board(name: str, boards: list[dict]) -> dict:
@@ -182,7 +183,7 @@ def save(tasks: list[dict], path: str | None = None) -> None:
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"tasks": tasks}, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    safe_io.replace(tmp, path)
 
 
 def default_tasks() -> list[dict]:

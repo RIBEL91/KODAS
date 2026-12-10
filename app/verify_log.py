@@ -12,6 +12,7 @@ pywin32 없이). 그 파일이 이미 Excel에 열려 있으면 그 창에 바�
 import datetime as dt
 import json
 import os
+import safe_io
 import re
 import subprocess
 import tempfile
@@ -773,7 +774,7 @@ def store_save(data: dict, kind: str = "") -> None:
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({k: [{kk: _enc(vv) for kk, vv in r.items() if kk != "_row"} for r in rows]
                    for k, rows in data.items()}, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    safe_io.replace(tmp, path)
 
 
 def store_exists() -> bool:
@@ -949,6 +950,21 @@ def store_export_xlsx(path: str, kind: str = "", blank: bool = False) -> int:
                 cell.alignment = Alignment(horizontal="left" if f.kind == "memo" else "center",
                                            vertical="center", wrap_text=f.kind == "memo")
             n += 1
+        # 영구임대 짝 줄(수급자·비수급자): 입주자격검색·요청일·차수는 한 칸으로 합친다(사용자 요청 2026-12-10)
+        rows_ = data.get(s.key, [])
+        keys = [f.key for f in s.fields]
+        if GRADE in keys:
+            for j in range(1, len(rows_)):
+                up, lo = rows_[j - 1], rows_[j]
+                if not (up.get(GRADE) == GRADES[0] and lo.get(GRADE) == GRADES[1]
+                        and str(up.get("입주자격검색", "")) == str(lo.get("입주자격검색", ""))):
+                    continue
+                r = FIRST_ROW + j
+                for k in SHARED:
+                    if k in keys and lo.get(k, "") in ("", up.get(k, "")):
+                        c = FIRST_COL + keys.index(k)
+                        ws.cell(r, c).value = None
+                        ws.merge_cells(start_row=r - 1, start_column=c, end_row=r, end_column=c)
         ws.freeze_panes = ws.cell(FIRST_ROW, FIRST_COL)
     wb.save(path)
     return n
@@ -1028,6 +1044,12 @@ def read_xlsx(path: str, kind: str = "") -> dict:
                    for f in s.fields}
             if all(v == "" for v in rec.values()):
                 continue
+            prev = rows[-1] if rows else None             # 영구임대 비수급자 줄: 합친 칸·빈 칸은 위 수급자 줄 값(2026-12-10)
+            if (GRADE in rec and prev is not None and str(rec.get(GRADE)).strip() == GRADES[1]
+                    and prev.get(GRADE) == GRADES[0]):
+                for k in SHARED:
+                    if k in rec and rec[k] == "":
+                        rec[k] = prev.get(k, "")
             fix_years(s, rec)
             if any(rec.get(k) not in ("", None) for k in COUNT_KEYS):
                 rec["총계"] = total_of(rec)

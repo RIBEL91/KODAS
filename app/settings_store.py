@@ -5,6 +5,7 @@
 """
 import json
 import os
+import safe_io
 import tempfile
 
 from paths import user_dir
@@ -89,7 +90,7 @@ def _write(data: dict) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, PATH)
+        safe_io.replace(tmp, PATH)
     except BaseException:
         try:
             os.unlink(tmp)
