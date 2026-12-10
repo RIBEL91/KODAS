@@ -80,5 +80,23 @@ def read(box: tuple[int, int, int, int], scale: float = 2.0) -> list[Line]:
     return out
 
 
+def read_image(img: Image.Image, scale: float = 2.0) -> list[Line]:
+    """저장한 그림(캡처) 안의 글자 줄. 좌표는 그림 기준."""
+    if scale != 1:
+        img = img.resize((int(img.width * scale), int(img.height * scale)), Image.LANCZOS)
+    res = asyncio.run(_recognize(img))
+    out = []
+    for ln in res.lines:
+        words = []
+        for w in ln.words:
+            r = w.bounding_rect
+            left, top = int(r.x / scale), int(r.y / scale)
+            right, bottom = int((r.x + r.width) / scale), int((r.y + r.height) / scale)
+            words.append(Word(w.text, (left + right) // 2, (top + bottom) // 2, left, top, right, bottom))
+        if words:
+            out.append(Line(" ".join(w.text for w in words), words))
+    return out
+
+
 def compact(s: str) -> str:
     return "".join(s.split())

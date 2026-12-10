@@ -458,6 +458,11 @@ def draft_fix(ex) -> str:
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
+        try:                                            # 파일 끌어다 놓기 → 가까운 '…넣기' 버튼 (2026-12-10)
+            import file_drop
+            file_drop.install(root)
+        except Exception as ex:
+            print("파일 끌어다 놓기를 켜지 못함:", ex)
         self.q: queue.Queue = queue.Queue()
         self.busy = False
         self.driver = None
@@ -4412,6 +4417,23 @@ class App:
         kind.trace_add("write", mark)
         mark()
 
+    def _show_picture(self, parent, path, title: str):
+        """그림 크게 보기(화면 안에 맞춤). path는 파일 경로 또는 메모리의 PIL 그림."""
+        from PIL import Image, ImageTk
+        top = tk.Toplevel(parent)
+        top.title(title)
+        top.transient(parent)
+        if isinstance(path, str):
+            with Image.open(path) as im:
+                im = im.convert("RGB")
+        else:
+            im = path.copy()
+        im.thumbnail((top.winfo_screenwidth() - 80, top.winfo_screenheight() - 140))
+        top.img = ImageTk.PhotoImage(im)
+        tk.Label(top, image=top.img).pack()
+        ttk.Button(top, text="닫기", command=top.destroy).pack(pady=6)
+        top.bind("<Escape>", lambda _e: top.destroy())
+
     def _application_dialog(self):
         """WISE 임대차 수정계약서 PDF → 표준서식 신청서 3가지 중 하나를 채워 한글 파일로 만들고 인쇄한다.
         고객 정보는 저장하지 않는다(만든 파일은 윈도 임시 폴더)."""
@@ -4429,43 +4451,187 @@ class App:
         body = ttk.Frame(win, padding=14)
         body.pack(side="left", fill="both", expand=True)
         ttk.Label(body, textvariable=kind, font=FONT_B).pack(anchor="w")
-        ttk.Label(body, text="WISE에서 출력한 임대차 수정계약서 PDF를 넣으면 내용을 읽어 신청서를 채웁니다. "
-                             "칸은 고칠 수 있고, [한글파일로 열기]를 누르면 한글에서 열립니다(인쇄는 한글에서).",
-                  foreground="#555", wraplength=640).pack(anchor="w", pady=(2, 8))
-        top = ttk.Frame(body)
+        PDF_HELP = ("WISE에서 출력한 임대차 수정계약서 PDF를 넣으면 내용을 읽어 신청서를 채웁니다. "
+                    "칸은 고칠 수 있고, [한글파일로 열기]를 누르면 한글에서 열립니다(인쇄는 한글에서).")
+        CAP_HELP = ("WISE ① 고객상담관리 ② 전환보증금계산기 화면을 [캡처하기]로 직접 캡처하면 글자를 읽어 칸을 채웁니다. "
+                    "아래 예시처럼 빨간 네모 부분이 보이게 캡처하세요. 고객상담관리는 계약이력을 맨 밑까지 내려서, "
+                    "계산기는 [납부]·[환불] 탭을 고르고 금액을 넣은 뒤 캡처합니다.")
+        help_lbl = ttk.Label(body, text=PDF_HELP, foreground="#555", wraplength=680)
+        help_lbl.pack(anchor="w", pady=(2, 8))
+        # PDF 끌어다 놓는 네모칸(사용자 요청 2026-12-10: 보이게). 칸 안 '넣기' 버튼을 file_drop이 찾아 누른다
+        top = tk.Frame(body, bg="#eef5ff", highlightthickness=2, highlightbackground="#4a8fe0",
+                       highlightcolor="#4a8fe0", cursor="hand2", padx=16, pady=14)
         top.pack(fill="x")
         src = tk.StringVar(value="아직 넣지 않았습니다")
+        zone_lbl = tk.Label(top, text="📄  수정계약서 PDF를 이 네모칸 안에 끌어다 놓으세요",
+                            bg="#eef5ff", fg="#1d4f91", font=FONT_B, cursor="hand2")
+        zone_lbl.pack(anchor="center")
+        zone_sub = tk.Label(top, text="또는 아래 단추를 눌러 고르기", bg="#eef5ff", fg="#666", cursor="hand2")
+        zone_sub.pack(anchor="center", pady=(2, 6))
         ttk.Button(top, text="📎 수정계약서 PDF 넣기", style="Accent.TButton",
-                   command=lambda: pick()).pack(side="left")
-        ttk.Label(top, textvariable=src, foreground="#1a7f37", font=FONT_B).pack(side="left", padx=10)
+                   command=lambda: pick()).pack(anchor="center")
+        tk.Label(top, textvariable=src, bg="#eef5ff", fg="#1a7f37", font=FONT_B).pack(anchor="center", pady=(6, 0))
+        for w_ in (top, zone_lbl, zone_sub):            # 칸을 눌러도 고르기 창
+            w_.bind("<Button-1>", lambda _e: pick())
+        caps = ttk.Frame(body)                  # 수정가계약서: 캡처 2장(사용자 요청 2026-12-10, PDF 대신)
+        cap_ui = {}
+        for i, (key, title) in enumerate(af.CAPTURES):
+            box = ttk.Frame(caps, padding=(0, 0, 18, 0))
+            box.grid(row=0, column=i, sticky="nw")
+            ttk.Label(box, text=f"{i + 1}. {title}", font=FONT_B).pack(anchor="w")
+            pic = tk.Label(box, cursor="hand2", bd=1, relief="solid")
+            pic.pack(anchor="w", pady=4)
+            note = ttk.Label(box, text="예시 — 개인정보는 가렸습니다 (누르면 크게)", foreground="#777")
+            note.pack(anchor="w")
+            row = ttk.Frame(box)
+            row.pack(anchor="w", pady=(4, 0))
+            ttk.Button(row, text=f"📷 {title} 캡처하기", style="Accent.TButton",
+                       command=lambda k=key: capture(k)).pack(side="left")
+            cap_ui[key] = {"pic": pic, "note": note, "image": None, "lines": None, "img": None}
         kind.trace_add("write", lambda *_: fill())
-        warn = ttk.Label(body, foreground="#b45309", wraplength=640, justify="left")
+        warn = ttk.Label(body, foreground="#b45309", wraplength=680, justify="left")
         warn.pack(anchor="w")
-        grid = ttk.Frame(body)
-        grid.pack(fill="both", expand=True, pady=(6, 8))
-        state = {"c": None, "vars": {}}
+        btns = ttk.Frame(body)                  # 아래 단추는 늘 보이게 먼저 아래에 붙이고, 칸 영역은 스크롤(2026-12-10)
+        btns.pack(side="bottom", fill="x", pady=(6, 0))
+        # 채운 칸은 접어 두고 [▶ 채운 내용 보기·고치기]를 누르면 펼친다(사용자 요청 2026-12-10)
+        fold = ttk.Button(body, command=lambda: toggle())
+        holder = ttk.Frame(body)
+        holder.pack(fill="both", expand=True, pady=(6, 0))
+        bg = ttk.Style().lookup("TFrame", "background") or "#fafafa"
+        canvas = tk.Canvas(holder, highlightthickness=0, borderwidth=0, bg=bg)
+        vsb = ttk.Scrollbar(holder, orient="vertical", command=canvas.yview)
+        hsb = ttk.Scrollbar(holder, orient="horizontal", command=canvas.xview)
+        canvas.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        vsb.pack(side="right", fill="y")
+        hsb.pack(side="bottom", fill="x")
+        canvas.pack(side="left", fill="both", expand=True)
+        grid = ttk.Frame(canvas)
+        canvas.create_window((0, 0), window=grid, anchor="nw")
+        grid.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+
+        def wheel(e):
+            if canvas.yview() != (0.0, 1.0):
+                canvas.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), "units")
+        win.bind("<MouseWheel>", wheel)         # 보조 창의 모든 칸에서 휠이 먹는다(bindtags에 창이 있음)
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        win.geometry(f"{min(1000, sw - 60)}x{min(520, sh - 120)}")
+        win.minsize(560, 360)
+        state = {"c": None, "vars": {}, "open": False}
         cv = self._complex_values()
+
+        def show_fields(on: bool):
+            state["open"] = on
+            n = len(state["vars"])
+            fold.config(text=f"▼ 채운 내용 접기 ({n}칸)" if on else
+                        f"▶ 채운 내용 보기·고치기 ({n}칸) — 고칠 것이 없으면 바로 [한글파일로 열기]")
+            if on:
+                holder.pack(fill="both", expand=True, pady=(6, 0), after=fold)
+                fit()
+            else:
+                holder.pack_forget()
+
+        def toggle():
+            show_fields(not state["open"])
+
+        def fit():
+            canvas.yview_moveto(0); canvas.xview_moveto(0)
+            win.update_idletasks()                      # 칸이 많으면 화면 안에서 창을 키우고, 넘치면 스크롤
+            need_w = grid.winfo_reqwidth() + 230 + 60
+            need_h = grid.winfo_reqheight() + holder.winfo_rooty() - win.winfo_rooty() + btns.winfo_reqheight() + 40
+            w = max(win.winfo_width(), min(need_w, sw - 60))
+            h = max(win.winfo_height(), min(need_h, sh - 120))
+            if (w, h) != (win.winfo_width(), win.winfo_height()):
+                win.geometry(f"{w}x{h}")
+
+        def thumb(key, path, example: bool):
+            from PIL import Image, ImageTk
+            ui = cap_ui[key]
+            try:
+                if isinstance(path, str):
+                    with Image.open(path) as im:
+                        im = im.convert("RGB")
+                else:                                   # 캡처는 파일을 지우고 메모리 그림만 둔다
+                    im = path.copy()
+                im.thumbnail((360, 210))
+                ui["img"] = ImageTk.PhotoImage(im)
+            except OSError:
+                return
+            ui["pic"].config(image=ui["img"])
+            ui["pic"].bind("<Button-1>", lambda _e, p=path, t=af.CAPTURES[[k for k, _ in af.CAPTURES].index(key)][1]:
+                           self._show_picture(win, p, t))
+            ui["note"].config(text="예시 — 개인정보는 가렸습니다 (누르면 크게)" if example else
+                              "✅ 캡처함 (누르면 크게)",
+                              foreground="#777" if example else "#1a7f37")
+
+        def captured():
+            return {k: ui["lines"] for k, ui in cap_ui.items() if ui["lines"]}
+
+        def mode(draft: bool):
+            help_lbl.config(text=CAP_HELP if draft else PDF_HELP)
+            (top.pack_forget if draft else lambda: top.pack(fill="x", before=warn))()
+            (caps.pack_forget if not draft else lambda: caps.pack(fill="x", before=warn))()
+            if draft:
+                win.update_idletasks()
+                need = body.winfo_reqheight() + 30
+                if win.winfo_height() < need:
+                    win.geometry(f"{win.winfo_width()}x{min(need, sh - 120)}")
 
         def fill():
             for w in grid.winfo_children():
                 w.destroy()
             state["vars"] = {}
+            form = kind.get()
+            draft = form == af.DRAFT
+            mode(draft)
             c = state["c"]
-            if c is None:
+            if draft:
+                got = captured()
+                if not got:
+                    fold.pack_forget()
+                    warn.config(text="")
+                    ttk.Label(grid, text="화면을 먼저 캡처해 주세요.", foreground="#777").grid(row=0, column=0, sticky="w")
+                    return
+                ui = cap_ui["계산기"]
+                vals, notes = af.draft_from_captures(got.get("상담"), got.get("계산기"),
+                                                     complex_name=cv.get("단지명", ""),
+                                                     refund=bool(ui["lines"]) and af.calc_is_refund(ui["image"], ui["lines"]))
+                if not got.get("상담") or not got.get("계산기"):
+                    notes.insert(0, "캡처 두 장 중 하나만 했습니다. 나머지도 캡처하면 칸이 더 채워집니다.")
+                warn.config(text="\n".join("⚠ " + p for p in notes))
+            elif c is None:
+                fold.pack_forget()
+                warn.config(text="")
                 ttk.Label(grid, text="수정계약서 PDF를 먼저 넣어 주세요.", foreground="#777").grid(row=0, column=0, sticky="w")
                 return
-            form = kind.get()
-            vals = af.values(c, form, cv.get("단지명", ""), cv.get("관리소명", ""))
-            warn.config(text="\n".join("⚠ " + p for p in af.problems(c, form)))
+            else:
+                vals = af.values(c, form, cv.get("단지명", ""), cv.get("관리소명", ""))
+                warn.config(text="\n".join("⚠ " + p for p in af.problems(c, form)))
             items = af.fields(form)
-            half = (len(items) + 1) // 2
+            ncol = 3 if len(items) > 20 else 2
+            per = -(-len(items) // ncol)
             for i, (key, label) in enumerate(items):
-                r, col = (i, 0) if i < half else (i - half, 2)
+                r, col = i % per, (i // per) * 2
                 ttk.Label(grid, text=label).grid(row=r, column=col, sticky="e", padx=(8, 4), pady=1)
                 var = tk.StringVar(value=vals.get(key, ""))
-                ttk.Entry(grid, textvariable=var, width=34 if key == "계약기간" else 22).grid(
+                wide = key in ("계약기간", "주소표시", "임차인주소")
+                ttk.Entry(grid, textvariable=var, width=34 if wide else (16 if ncol == 3 else 22)).grid(
                     row=r, column=col + 1, sticky="w", pady=1)
                 state["vars"][key] = var
+            if draft:                                   # 칸을 고치면 계·증감 후 월임대료를 바로 다시 계산
+                def recalc(*_):
+                    got = af.draft_recalc({k: v.get() for k, v in state["vars"].items()})
+                    for k, val in got.items():
+                        if k in state["vars"] and state["vars"][k].get() != val:
+                            state["vars"][k].set(val)
+                for p in ("당초", "변경"):
+                    for k in ("기본", "증액", "감액", "기본월", "증감"):
+                        state["vars"][f"{p}_{k}"].trace_add("write", recalc)
+            if not fold.winfo_manager():
+                if holder.winfo_manager():
+                    fold.pack(anchor="w", pady=(8, 0), before=holder)
+                else:
+                    fold.pack(anchor="w", pady=(8, 0))
+            show_fields(state["open"])
 
         def pick():
             path = filedialog.askopenfilename(parent=win, title="WISE 임대차 수정계약서 PDF 고르기",
@@ -4482,38 +4648,79 @@ class App:
                 messagebox.showerror("신청서 작성", f"수정계약서를 읽지 못했습니다.\n{type(ex).__name__}: {ex}", parent=win)
                 return
             state["c"] = c
+            state["open"] = False                       # 새로 작성하면 채운 칸은 접어 둔다
             src.set(f"{os.path.basename(path)} — {c.dong}동 {c.ho}호 {c.name} (표 {len(c.rows)}줄)")
-            kind.set(af.guess_form(c))       # trace → fill()
+            # 사용자가 고른 신청서를 그대로 둔다(2026-12-10: 감액을 골랐는데 증액으로 바뀜). 안 맞아 보이면 ⚠로만 알림
+            fill()
 
-        def make(printing: bool):
-            if state["c"] is None:
+        def capture(key):
+            import screen_capture
+            title = dict(af.CAPTURES)[key]
+
+            def got(path):
+                if not path:
+                    return
+                from PIL import Image
+                # 캡처 파일은 읽자마자 지우고 그림은 메모리에만(사용자 요청 2026-12-10: 한 번 쓰면 저장하지 말 것)
+                try:
+                    with Image.open(path) as im:
+                        image = im.convert("RGB")
+                except OSError:
+                    pii_guard.remove(path)
+                    return
+                thumb(key, image, example=False)
+                cap_ui[key]["note"].config(text="글자를 읽는 중…", foreground="#b45309")
+                win.config(cursor="watch")
+                win.update()
+                try:
+                    cap_ui[key]["lines"] = af.read_capture(image)
+                    cap_ui[key]["image"] = image
+                except Exception as ex:
+                    messagebox.showerror("신청서 작성", f"{title} 캡처의 글자를 읽지 못했습니다.\n{ex}", parent=win)
+                    return
+                finally:
+                    pii_guard.remove(path)
+                    win.config(cursor="")
+                thumb(key, image, example=False)
+                state["open"] = False                   # 새로 작성하면 채운 칸은 접어 둔다
+                fill()
+            screen_capture.capture(self.root, os.path.join(pii_guard.temp_dir(), "신청서캡처"), got,
+                                   hide=(win, self.root))
+
+        def make():
+            form = kind.get()
+            if form == af.DRAFT and not captured():
+                messagebox.showwarning("신청서 작성", "고객상담관리·전환보증금계산기 화면을 먼저 캡처해 주세요.", parent=win)
+                return
+            if form != af.DRAFT and state["c"] is None:
                 messagebox.showwarning("신청서 작성", "수정계약서 PDF를 먼저 넣어 주세요.", parent=win)
                 return
-            form = kind.get()
             vals = {k: v.get() for k, v in state["vars"].items()}
             try:
                 path = af.make(form, vals, os.path.join(pii_guard.temp_dir(), "신청서"))
             except Exception as ex:
                 messagebox.showerror("신청서 작성", f"신청서를 만들지 못했습니다.\n{ex}", parent=win)
                 return
-            self.log(f"신청서를 만들었습니다: {os.path.basename(path)}")
-            if printing:
-                try:
-                    af.print_file(path)
-                except OSError as ex:
-                    messagebox.showwarning("신청서 작성", f"바로 인쇄하지 못했습니다({ex}).\n한글에서 열어 인쇄해 주세요.",
-                                           parent=win)
-                    os.startfile(path)
-                    return
-                messagebox.showinfo("신청서 작성", f"{form}을(를) 기본 프린터로 인쇄했습니다.", parent=win)
-            else:
-                os.startfile(path)
+            self.log(pii_guard.mask(f"신청서를 만들었습니다: {os.path.basename(path)}"))
+            made.append(path)
+            os.startfile(path)
 
+        made = []
+
+        def close():                                    # 만든 한글 파일도 창을 닫으면 지움(한글에서 열려 있으면 KODAS 끌 때)
+            for p in made:
+                pii_guard.remove(p)
+            for ui in cap_ui.values():
+                ui["image"] = ui["lines"] = None
+            state["c"] = None
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", close)
+
+        for key, title in af.CAPTURES:                  # 캡처 전에는 예시(개인정보 가림)를 보여 준다
+            thumb(key, os.path.join(paths.bundle_dir(), "assets", "신청서", f"예시_{title}.png"), example=True)
         fill()
-        btns = ttk.Frame(body)
-        btns.pack(fill="x")
-        ttk.Button(btns, text="📄 한글파일로 열기", style="Accent.TButton", command=lambda: make(False)).pack(side="right")
-        ttk.Button(btns, text="닫기", command=win.destroy).pack(side="left")
+        ttk.Button(btns, text="📄 한글파일로 열기", style="Accent.TButton", command=make).pack(side="right")
+        ttk.Button(btns, text="닫기", command=close).pack(side="left")
 
     QUALITY_APP_KEYS = ("quality_xlsx", "quality_prev_xlsx", "quality_ledger_year", "quality_extra_xlsx_list",
                         "quality_my_items", "file_pws", "quality_chief", "wise_complex", "wise_basic_complexes")
