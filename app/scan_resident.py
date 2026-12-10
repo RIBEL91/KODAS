@@ -143,8 +143,28 @@ def _read_cfg() -> tuple[dict, str]:
 
 
 def _msgbox(text: str, yesno: bool = False) -> bool:
-    flags = (0x4 if yesno else 0x0) | 0x40 | 0x40000      # MB_YESNO · MB_ICONINFORMATION · MB_TOPMOST
+    # MB_YESNO · MB_ICONINFORMATION · MB_SETFOREGROUND(앞으로 나와 바로 눌리게) · MB_TOPMOST
+    flags = (0x4 if yesno else 0x0) | 0x40 | 0x10000 | 0x40000
     return ctypes.windll.user32.MessageBoxW(None, text, TITLE, flags) in (1, 6)
+
+
+_ASKING = threading.Lock()
+
+
+def _ask_async(text: str, on_yes) -> None:
+    """아이콘 메뉴에서 묻는 창: 아이콘 처리와 따로(별도 스레드) 띄우고, 이미 떠 있으면 또 띄우지 않는다.
+    (메뉴 처리 안에서 띄우면 창이 두 개 겹쳐 뜨고 예·아니요가 안 눌리던 문제, 2026-12-10)"""
+    if not _ASKING.acquire(blocking=False):
+        return
+
+    def work():
+        try:
+            yes = _msgbox(text, yesno=True)
+        finally:
+            _ASKING.release()
+        if yes:
+            on_yes()
+    threading.Thread(target=work, daemon=True).start()
 
 
 class Resident:
@@ -221,19 +241,19 @@ class Resident:
             os.startfile(log_path())
 
     def remove(self, *_a):
-        if _msgbox("스캔파일 관리를 제거할까요?\n(PC를 켤 때 자동으로 실행되지 않습니다. 설정과 처리한 파일은 그대로)\n"
-                   "다시 쓰려면 KODAS 유용한 기능 → 스캔파일 관리하기를 누르세요.", yesno=True):
+        def yes():
             try:
                 os.remove(startup_link())
             except OSError:
                 pass
             _log("제거함")
             self.quit()
+        _ask_async("스캔파일 관리를 제거할까요?\n(PC를 켤 때 자동으로 실행되지 않습니다. 설정과 처리한 파일은 그대로)\n"
+                   "다시 쓰려면 KODAS 유용한 기능 → 스캔파일 관리하기를 누르세요.", yes)
 
     def ask_quit(self, *_a):
-        if _msgbox("끝내면 스캔파일을 처리하지 않습니다.\n(다음에 PC를 켜면 다시 실행되고, 그동안 스캔한 파일도 처리합니다)\n\n끝낼까요?",
-                   yesno=True):
-            self.quit()
+        _ask_async("끝내면 스캔파일을 처리하지 않습니다.\n(다음에 PC를 켜면 다시 실행되고, 그동안 스캔한 파일도 처리합니다)\n\n끝낼까요?",
+                   self.quit)
 
     def quit(self):
         self.stop.set()
